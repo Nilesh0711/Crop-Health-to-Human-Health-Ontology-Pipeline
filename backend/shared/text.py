@@ -121,3 +121,56 @@ def source_surface_mention(source_text: str, proposed_mention: str) -> str | Non
                 if span:
                     return span
     return None
+
+
+_ENTITY_QUOTE_TRANS = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', '–': '-', '—': '-'})
+_IRREGULAR_KEEP_S = frozenset({'phosphorus', 'potassium', 'calcium', 'magnesium', 'humus', 'status', 'diabetes'})
+_STEM_STOP = frozenset(
+    'a an the at of for from to in on by under as and or is was has have had were with that its than more significantly'.split()
+)
+
+
+def _singularize_token(token: str) -> str:
+    if len(token) <= 3 or token in _IRREGULAR_KEEP_S:
+        return token
+    if token.endswith('ies') and len(token) > 4:
+        return token[:-3] + 'y'
+    if token.endswith(('sses', 'shes', 'ches', 'xes', 'zes')) and len(token) > 5:
+        return token[:-2]
+    if token == 'potatoes':
+        return 'potato'
+    if token.endswith('oes') and len(token) > 4:
+        return token[:-2]
+    if token.endswith('s') and not token.endswith(('ss', 'us', 'is', 'ics')):
+        return token[:-1]
+    return token
+
+
+def normalize_entity_label(text: str | None) -> str:
+    """Normalize surface wording for matching without mutating stored mentions."""
+    cleaned = str(text or '').translate(_ENTITY_QUOTE_TRANS).casefold()
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    if not cleaned:
+        return ''
+    tokens = []
+    for raw in cleaned.split(' '):
+        if '-' in raw:
+            parts = [_singularize_token(p) for p in raw.split('-')]
+            tokens.append('-'.join(parts))
+        else:
+            tokens.append(_singularize_token(raw))
+    return ' '.join(tokens)
+
+
+def stem_words(text: str) -> set[str]:
+    """Extract normalized alphanumeric stems for lightweight vocabulary overlap matching."""
+    words = re.findall(r'[a-z0-9]+', str(text or '').casefold())
+    collapsed = {
+        word.removesuffix('s') if len(word) > 3 and not word.endswith('ss') else word
+        for word in words
+        if word not in _STEM_STOP
+    }
+    return {
+        re.sub(r'(ingly|ing|ed|ion|e)$', '', word) if len(word) > 4 else word
+        for word in collapsed
+    }

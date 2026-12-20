@@ -1,0 +1,459 @@
+@prefix isch: <https://w3id.org/indian-soil-crop-health/> .
+@prefix obo: <http://purl.obolibrary.org/obo/> .
+@prefix oboInOwl: <http://www.geneontology.org/formats/oboInOwl#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://w3id.org/indian-soil-crop-health/indian_food_agro_ext>
+    a owl:Ontology ;
+    rdfs:label "Indian Soil, Crop, Food & Fermentation Extension Ontology (ISCH)"@en ;
+    rdfs:comment "Local BFO-aligned extension filling verified Indian dish, fermented beverage, millet/pulse, agronomic practice, and nutrition metric gaps not yet released in FoodOn, AGRO, PECO, CDNO, CMO, or FKG.in."@en .
+
+# =============================================================================
+# 1. Traditional Indian Fermented Beverages & Dishes (FOODON / ONS parents)
+# =============================================================================
+
+isch:ISCH_0000001 a owl:Class ;
+    rdfs:label "pakhoi"@en ;
+    obo:IAO_0000115 "A traditional fermented rice-based beverage prepared by Indigenous communities in Northeast India using wild starter cultures."@en ;
+    oboInOwl:hasExactSynonym "pakhoi beverage"@en ;
+    oboInOwl:hasRelatedSynonym "traditional fermented rice beverage"@en ;
+    rdfs:subClassOf obo:FOODON_00001094 .
+
+isch:ISCH_0000002 a owl:Class ;
+    rdfs:label "idli"@en ;
+    obo:IAO_0000115 "A traditional South Indian steamed cake made from a naturally fermented batter of rice and dehulled black gram."@en ;
+    oboInOwl:hasExactSynonym "idly"@en ;
+    oboInOwl:hasRelatedSynonym "steamed fermented rice-lentil cake"@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001709 .
+
+isch:ISCH_0000003 a owl:Class ;
+    rdfs:label "dosa"@en ;
+    obo:IAO_0000115 "A traditional South Indian thin fermented crepe cooked from a batter of rice and black gram."@en ;
+    oboInOwl:hasExactSynonym "dosai"@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001709 .
+
+isch:ISCH_0000004 a owl:Class ;
+    rdfs:label "dhokla"@en ;
+    obo:IAO_0000115 "A traditional Gujarati steamed savoury cake prepared from fermented rice and chickpea flour batter."@en ;
+    oboInOwl:hasExactSynonym "khaman dhokla"@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001264 .
+
+isch:ISCH_0000005 a owl:Class ;
+    rdfs:label "appam"@en ;
+    obo:IAO_0000115 "A South Indian bowl-shaped pancake made from fermented rice batter and coconut milk."@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001709 .
+
+isch:ISCH_0000006 a owl:Class ;
+    rdfs:label "khichdi"@en ;
+    obo:IAO_0000115 "A traditional Indian cooked dish prepared by boiling rice and lentils together, often tempered with spices."@en ;
+    oboInOwl:hasExactSynonym "khichuri"@en ;
+    oboInOwl:hasExactSynonym "pongal"@en ;
+    rdfs:subClassOf obo:FOODON_00001709, obo:FOODON_00001264 .
+
+isch:ISCH_0000007 a owl:Class ;
+    rdfs:label "sambar"@en ;
+    obo:IAO_0000115 "A South Indian lentil-based vegetable stew cooked with pigeon pea dal, tamarind, and spices."@en ;
+    oboInOwl:hasExactSynonym "sambhar"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000008 a owl:Class ;
+    rdfs:label "rasam"@en ;
+    obo:IAO_0000115 "A spiced South Indian thin broth prepared with tamarind juice, tomato, spices, and optionally lentil stock."@en ;
+    rdfs:subClassOf obo:FOODON_00001002 .
+
+isch:ISCH_0000009 a owl:Class ;
+    rdfs:label "chutney"@en ;
+    obo:IAO_0000115 "A traditional Indian condiment made from ground fresh herbs, vegetables, fruits, pulses, or spices."@en ;
+    rdfs:subClassOf obo:FOODON_00001002 .
+
+isch:ISCH_0000010 a owl:Class ;
+    rdfs:label "dal"@en ;
+    obo:IAO_0000115 "A traditional Indian cooked preparation of dried split pulses such as lentils, pigeon peas, black gram, or green gram."@en ;
+    oboInOwl:hasExactSynonym "daal"@en ;
+    oboInOwl:hasExactSynonym "dhal"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000011 a owl:Class ;
+    rdfs:label "tadka dal"@en ;
+    obo:IAO_0000115 "Cooked Indian pulse stew finished with tempered whole or ground spices heated in oil or ghee."@en ;
+    oboInOwl:hasExactSynonym "dal tadka"@en ;
+    rdfs:subClassOf isch:ISCH_0000010 .
+
+isch:ISCH_0000012 a owl:Class ;
+    rdfs:label "roti"@en ;
+    obo:IAO_0000115 "An unleavened Indian flatbread made from whole-grain flour and cooked on a hot griddle."@en ;
+    oboInOwl:hasExactSynonym "chapati"@en ;
+    oboInOwl:hasExactSynonym "chapatti"@en ;
+    oboInOwl:hasExactSynonym "phulka"@en ;
+    rdfs:subClassOf obo:FOODON_00003000 .
+
+isch:ISCH_0000013 a owl:Class ;
+    rdfs:label "paratha"@en ;
+    obo:IAO_0000115 "A layered or pan-fried Indian whole-wheat flatbread cooked with oil or ghee."@en ;
+    rdfs:subClassOf obo:FOODON_00003000 .
+
+isch:ISCH_0000014 a owl:Class ;
+    rdfs:label "bajra roti"@en ;
+    obo:IAO_0000115 "A traditional Indian unleavened flatbread prepared from pearl millet flour."@en ;
+    oboInOwl:hasExactSynonym "bajra bhakri"@en ;
+    rdfs:subClassOf obo:FOODON_00003000, obo:FOODON_00002038 .
+
+isch:ISCH_0000015 a owl:Class ;
+    rdfs:label "jowar roti"@en ;
+    obo:IAO_0000115 "A traditional Indian unleavened flatbread prepared from sorghum flour."@en ;
+    oboInOwl:hasExactSynonym "jowar bhakri"@en ;
+    rdfs:subClassOf obo:FOODON_00003000 .
+
+isch:ISCH_0000016 a owl:Class ;
+    rdfs:label "ragi mudde"@en ;
+    obo:IAO_0000115 "A traditional Karnataka steamed ball staple prepared by cooking finger millet flour in boiling water."@en ;
+    oboInOwl:hasExactSynonym "ragi ball"@en ;
+    rdfs:subClassOf obo:FOODON_00002038 .
+
+isch:ISCH_0000017 a owl:Class ;
+    rdfs:label "poha"@en ;
+    obo:IAO_0000115 "Flattened parboiled rice flakes typically cooked lightly with spices, onions, peanuts, or vegetables in Indian diets."@en ;
+    oboInOwl:hasExactSynonym "flattened rice"@en ;
+    oboInOwl:hasExactSynonym "aval"@en ;
+    rdfs:subClassOf obo:FOODON_00001709 .
+
+isch:ISCH_0000018 a owl:Class ;
+    rdfs:label "upma"@en ;
+    obo:IAO_0000115 "A savoury South Indian thick porridge cooked from roasted semolina or millet grits with tempered spices and vegetables."@en ;
+    rdfs:subClassOf obo:FOODON_03311555 .
+
+isch:ISCH_0000019 a owl:Class ;
+    rdfs:label "dahi"@en ;
+    obo:IAO_0000115 "Traditional Indian naturally fermented milk curd prepared with lactic acid bacteria."@en ;
+    oboInOwl:hasExactSynonym "indian curd"@en ;
+    oboInOwl:hasExactSynonym "curd"@en ;
+    rdfs:subClassOf obo:FOODON_00001256, obo:ONS_0000157 .
+
+isch:ISCH_0000020 a owl:Class ;
+    rdfs:label "lassi"@en ;
+    obo:IAO_0000115 "A traditional Indian fermented dairy beverage made by blending dahi with water and optional salt or sweeteners."@en ;
+    rdfs:subClassOf obo:FOODON_00001256, obo:FOODON_00001094 .
+
+isch:ISCH_0000021 a owl:Class ;
+    rdfs:label "buttermilk"@en ;
+    obo:IAO_0000115 "A dilute traditional Indian fermented dairy drink (chaas/mattha) prepared from churned dahi and water."@en ;
+    oboInOwl:hasExactSynonym "chaas"@en ;
+    oboInOwl:hasExactSynonym "mattha"@en ;
+    rdfs:subClassOf obo:FOODON_00001256, obo:FOODON_00001094 .
+
+isch:ISCH_0000022 a owl:Class ;
+    rdfs:label "paneer"@en ;
+    obo:IAO_0000115 "Fresh unaged, acid-coagulated Indian cottage cheese made from whole milk."@en ;
+    rdfs:subClassOf obo:FOODON_00001256 .
+
+isch:ISCH_0000023 a owl:Class ;
+    rdfs:label "ghee"@en ;
+    obo:IAO_0000115 "Traditional Indian clarified butter produced by simmering butter to remove water and milk solids."@en ;
+    oboInOwl:hasExactSynonym "clarified butter"@en ;
+    rdfs:subClassOf obo:FOODON_00001256 .
+
+isch:ISCH_0000024 a owl:Class ;
+    rdfs:label "kheer"@en ;
+    obo:IAO_0000115 "A traditional Indian sweet milk pudding cooked with rice, vermicelli, or millets and sugar or jaggery."@en ;
+    oboInOwl:hasExactSynonym "payasam"@en ;
+    rdfs:subClassOf obo:FOODON_00001256 .
+
+isch:ISCH_0000025 a owl:Class ;
+    rdfs:label "halwa"@en ;
+    obo:IAO_0000115 "A dense traditional Indian sweet dish made from grain flour, semolina, pulses, or vegetables cooked with fat and sweetener."@en ;
+    rdfs:subClassOf obo:FOODON_00001002 .
+
+isch:ISCH_0000026 a owl:Class ;
+    rdfs:label "handia"@en ;
+    obo:IAO_0000115 "A traditional fermented rice beer prepared by Indigenous communities in eastern India using herbal starter tablets (ranu)."@en ;
+    rdfs:subClassOf obo:FOODON_00001094 .
+
+isch:ISCH_0000027 a owl:Class ;
+    rdfs:label "kanji"@en ;
+    obo:IAO_0000115 "A traditional North Indian lacto-fermented probiotic beverage prepared from black carrots or beetroot with mustard seeds."@en ;
+    rdfs:subClassOf obo:FOODON_00001094, obo:ONS_0000157 .
+
+isch:ISCH_0000028 a owl:Class ;
+    rdfs:label "gundruk"@en ;
+    obo:IAO_0000115 "A traditional non-salted fermented and sun-dried leafy vegetable food of the Eastern Himalayas."@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001002 .
+
+isch:ISCH_0000029 a owl:Class ;
+    rdfs:label "kinema"@en ;
+    obo:IAO_0000115 "A traditional alkaline fermented soybean food consumed in Sikkim, Darjeeling, and Nepal."@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001264 .
+
+isch:ISCH_0000030 a owl:Class ;
+    rdfs:label "hawaijar"@en ;
+    obo:IAO_0000115 "A traditional alkaline fermented soybean food of Manipur, India."@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001264 .
+
+isch:ISCH_0000031 a owl:Class ;
+    rdfs:label "tungrymbai"@en ;
+    obo:IAO_0000115 "A traditional fermented soybean food prepared in Meghalaya, Northeast India."@en ;
+    rdfs:subClassOf obo:ONS_0000157, obo:FOODON_00001264 .
+
+isch:ISCH_0000032 a owl:Class ;
+    rdfs:label "chyawanprash"@en ;
+    obo:IAO_0000115 "A traditional Indian polyherbal jam formulation centered on Phyllanthus emblica (amla) fruit pulp."@en ;
+    rdfs:subClassOf obo:FOODON_00001002 .
+
+isch:ISCH_0000033 a owl:Class ;
+    rdfs:label "millet porridge"@en ;
+    obo:IAO_0000115 "A cooked porridge prepared by boiling whole, cracked, or ground millet grain in water or milk."@en ;
+    oboInOwl:hasExactSynonym "ragi porridge"@en ;
+    oboInOwl:hasExactSynonym "bajra porridge"@en ;
+    rdfs:subClassOf obo:FOODON_03311555, obo:FOODON_00002038 .
+
+isch:ISCH_0000034 a owl:Class ;
+    rdfs:label "pearl millet-based meal"@en ;
+    obo:IAO_0000115 "A dietary meal whose primary cereal staple is pearl millet (bajra)."@en ;
+    oboInOwl:hasExactSynonym "pearl millet meal"@en ;
+    oboInOwl:hasExactSynonym "bajra meal"@en ;
+    rdfs:subClassOf obo:ONS_0000085, obo:FOODON_00002038 .
+
+isch:ISCH_0000035 a owl:Class ;
+    rdfs:label "finger millet-enriched fermented milk"@en ;
+    obo:IAO_0000115 "A fermented dairy food fortified or blended with finger millet (ragi) flour or extract."@en ;
+    rdfs:subClassOf obo:FOODON_00001256, obo:ONS_0000157 .
+
+# =============================================================================
+# 2. Indian Millet & Pulse Staples (FOODON grain / pulse parents)
+# =============================================================================
+
+isch:ISCH_0000036 a owl:Class ;
+    rdfs:label "kodo millet"@en ;
+    obo:IAO_0000115 "Grain of Paspalum scrobiculatum, a drought-tolerant small millet widely cultivated and consumed in India."@en ;
+    oboInOwl:hasExactSynonym "kodon"@en ;
+    oboInOwl:hasExactSynonym "varagu"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000037 a owl:Class ;
+    rdfs:label "foxtail millet"@en ;
+    obo:IAO_0000115 "Grain of Setaria italica, a traditional Indian small millet."@en ;
+    oboInOwl:hasExactSynonym "kangni"@en ;
+    oboInOwl:hasExactSynonym "thinai"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000038 a owl:Class ;
+    rdfs:label "little millet"@en ;
+    obo:IAO_0000115 "Grain of Panicum sumatrense, a minor millet cultivated across India."@en ;
+    oboInOwl:hasExactSynonym "kutki"@en ;
+    oboInOwl:hasExactSynonym "samai"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000039 a owl:Class ;
+    rdfs:label "barnyard millet"@en ;
+    obo:IAO_0000115 "Grain of Echinochloa frumentacea, an Indian small millet grown in Himalayan and dryland regions."@en ;
+    oboInOwl:hasExactSynonym "jhangora"@en ;
+    oboInOwl:hasExactSynonym "sanwa"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000040 a owl:Class ;
+    rdfs:label "proso millet"@en ;
+    obo:IAO_0000115 "Grain of Panicum miliaceum, a short-duration millet cereal."@en ;
+    oboInOwl:hasExactSynonym "chena"@en ;
+    oboInOwl:hasExactSynonym "barri"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000041 a owl:Class ;
+    rdfs:label "finger millet"@en ;
+    obo:IAO_0000115 "Grain of Eleusine coracana (ragi), a calcium-rich millet staple widely consumed in southern and hilly regions of India."@en ;
+    oboInOwl:hasExactSynonym "ragi"@en ;
+    oboInOwl:hasExactSynonym "nachni"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000042 a owl:Class ;
+    rdfs:label "pearl millet"@en ;
+    obo:IAO_0000115 "Grain of Cenchrus americanus (Pennisetum glaucum), locally called bajra, a staple iron-rich millet in India."@en ;
+    oboInOwl:hasExactSynonym "bajra"@en ;
+    oboInOwl:hasExactSynonym "cumbu"@en ;
+    rdfs:subClassOf obo:FOODON_00005207 .
+
+isch:ISCH_0000043 a owl:Class ;
+    rdfs:label "sorghum"@en ;
+    obo:IAO_0000115 "Grain of Sorghum bicolor, locally known as jowar, widely grown as a staple cereal in semi-arid India."@en ;
+    oboInOwl:hasExactSynonym "jowar"@en ;
+    oboInOwl:hasExactSynonym "cholam"@en ;
+    rdfs:subClassOf obo:FOODON_03301941 .
+
+isch:ISCH_0000044 a owl:Class ;
+    rdfs:label "black gram"@en ;
+    obo:IAO_0000115 "Edible seed of Vigna mungo (urad dal), a major pulse used in Indian dals and fermented idli/dosa batters."@en ;
+    oboInOwl:hasExactSynonym "urad dal"@en ;
+    oboInOwl:hasExactSynonym "urad"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000045 a owl:Class ;
+    rdfs:label "green gram"@en ;
+    obo:IAO_0000115 "Edible seed of Vigna radiata (moong dal), a widely consumed Indian pulse."@en ;
+    oboInOwl:hasExactSynonym "moong dal"@en ;
+    oboInOwl:hasExactSynonym "mung bean"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000046 a owl:Class ;
+    rdfs:label "pigeon pea"@en ;
+    obo:IAO_0000115 "Edible seed of Cajanus cajan (toor/arhar dal), a staple legume in Indian diets."@en ;
+    oboInOwl:hasExactSynonym "toor dal"@en ;
+    oboInOwl:hasExactSynonym "arhar dal"@en ;
+    oboInOwl:hasExactSynonym "red gram"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000047 a owl:Class ;
+    rdfs:label "horse gram"@en ;
+    obo:IAO_0000115 "Edible seed of Macrotyloma uniflorum (kulthi), a protein-rich traditional Indian legume."@en ;
+    oboInOwl:hasExactSynonym "kulthi"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+isch:ISCH_0000048 a owl:Class ;
+    rdfs:label "moth bean"@en ;
+    obo:IAO_0000115 "Edible seed of Vigna aconitifolia (matki), a drought-tolerant pulse grown in arid regions of India."@en ;
+    oboInOwl:hasExactSynonym "matki"@en ;
+    rdfs:subClassOf obo:FOODON_00001209 .
+
+# =============================================================================
+# 3. Indian Soil, Crop & Agronomic Practices (AGRO / PECO / TO / ENVO / BFO)
+# =============================================================================
+
+isch:ISCH_0000049 a owl:Class ;
+    rdfs:label "biochar application"@en ;
+    obo:IAO_0000115 "An agronomic soil amendment process in which pyrolyzed biomass (biochar) is applied to agricultural soil to alter carbon storage, nutrient retention, and microbial activity."@en ;
+    oboInOwl:hasExactSynonym "biochar addition"@en ;
+    oboInOwl:hasExactSynonym "biochar amendment"@en ;
+    rdfs:subClassOf obo:AGRO_01000000, obo:BFO_0000015 .
+
+isch:ISCH_0000050 a owl:Class ;
+    rdfs:label "cow dung application"@en ;
+    obo:IAO_0000115 "Application of cattle dung manure to soil as an organic nutrient source in Indian agriculture."@en ;
+    oboInOwl:hasExactSynonym "cow dung manure application"@en ;
+    oboInOwl:hasExactSynonym "gobar khad application"@en ;
+    rdfs:subClassOf obo:PECO_0007087, obo:AGRO_01000000 .
+
+isch:ISCH_0000051 a owl:Class ;
+    rdfs:label "fortified farmyard manure application"@en ;
+    obo:IAO_0000115 "Application of farmyard manure enriched with mineral micronutrients or bio-inputs prior to field incorporation."@en ;
+    oboInOwl:hasExactSynonym "enriched farmyard manure application"@en ;
+    rdfs:subClassOf obo:PECO_0007087, obo:AGRO_01000000 .
+
+isch:ISCH_0000052 a owl:Class ;
+    rdfs:label "vermicompost application"@en ;
+    obo:IAO_0000115 "Application of earthworm-processed organic compost to agricultural soil."@en ;
+    rdfs:subClassOf obo:PECO_0007087, obo:AGRO_01000000 .
+
+isch:ISCH_0000053 a owl:Class ;
+    rdfs:label "green manuring"@en ;
+    obo:IAO_0000115 "An agronomic practice of growing and incorporating fresh legume or cover-crop biomass into soil to supply organic matter and nitrogen."@en ;
+    oboInOwl:hasExactSynonym "green manure incorporation"@en ;
+    rdfs:subClassOf obo:AGRO_01000000, obo:BFO_0000015 .
+
+isch:ISCH_0000054 a owl:Class ;
+    rdfs:label "crop residue incorporation"@en ;
+    obo:IAO_0000115 "Mechanical mixing of post-harvest crop residues into agricultural soil to recycle nutrients and carbon."@en ;
+    rdfs:subClassOf obo:AGRO_01000015, obo:BFO_0000015 .
+
+isch:ISCH_0000055 a owl:Class ;
+    rdfs:label "crop residue mulching"@en ;
+    obo:IAO_0000115 "Surface retention of post-harvest crop residues on agricultural soil to conserve moisture and moderate soil temperature."@en ;
+    rdfs:subClassOf obo:AGRO_00000111, obo:BFO_0000015 .
+
+isch:ISCH_0000056 a owl:Class ;
+    rdfs:label "zero tillage with residue retention"@en ;
+    obo:IAO_0000115 "A conservation agriculture practice combining direct seeding without soil inversion and surface retention of prior crop residue."@en ;
+    rdfs:subClassOf obo:AGRO_01000015, obo:AGRO_00000111 .
+
+isch:ISCH_0000057 a owl:Class ;
+    rdfs:label "phosphate-solubilizing bacterial formulation"@en ;
+    obo:IAO_0000115 "A biofertilizer inoculant containing phosphate-solubilizing bacteria formulated for field application to mobilize soil phosphorus."@en ;
+    oboInOwl:hasExactSynonym "liquid PSB formulation"@en ;
+    oboInOwl:hasExactSynonym "PSB biofertilizer"@en ;
+    oboInOwl:hasExactSynonym "PSB formulation"@en ;
+    rdfs:subClassOf obo:PECO_0007246 .
+
+isch:ISCH_0000058 a owl:Class ;
+    rdfs:label "soil test crop response fertilization"@en ;
+    obo:IAO_0000115 "Targeted-yield fertilizer prescription method combining baseline soil test values with crop nutrient uptake requirements (STCR)."@en ;
+    oboInOwl:hasExactSynonym "STCR fertilization"@en ;
+    oboInOwl:hasExactSynonym "STCR nutrient prescription"@en ;
+    rdfs:subClassOf obo:AGRO_01000000, obo:BFO_0000015 .
+
+isch:ISCH_0000059 a owl:Class ;
+    rdfs:label "crop productivity"@en ;
+    obo:IAO_0000115 "Aggregate agronomic output per unit cultivated area or time for a crop or cropping system."@en ;
+    rdfs:subClassOf obo:TO_0000387, obo:BFO_0000019 .
+
+isch:ISCH_0000060 a owl:Class ;
+    rdfs:label "available nitrogen"@en ;
+    obo:IAO_0000115 "Plant-available nitrogen pool in agricultural soil (typically mineralizable and inorganic forms measured by alkaline KMnO4)."@en ;
+    oboInOwl:hasExactSynonym "soil available nitrogen"@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+isch:ISCH_0000061 a owl:Class ;
+    rdfs:label "available phosphorus"@en ;
+    obo:IAO_0000115 "Plant-available phosphorus pool in agricultural soil extractable by Olsen or Bray reagents."@en ;
+    oboInOwl:hasExactSynonym "soil available phosphorus"@en ;
+    oboInOwl:hasExactSynonym "available phosphorus content"@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+isch:ISCH_0000062 a owl:Class ;
+    rdfs:label "available iron"@en ;
+    obo:IAO_0000115 "Plant-available iron fraction in agricultural soil, commonly measured as DTPA-extractable Fe."@en ;
+    oboInOwl:hasExactSynonym "available iron amount"@en ;
+    oboInOwl:hasExactSynonym "soil available iron"@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+isch:ISCH_0000063 a owl:Class ;
+    rdfs:label "soil dehydrogenase activity"@en ;
+    obo:IAO_0000115 "A biochemical indicator of total oxidative microbial activity in soil measured via triphenyltetrazolium chloride reduction."@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+isch:ISCH_0000064 a owl:Class ;
+    rdfs:label "biochar priming response"@en ;
+    obo:IAO_0000115 "Change in native soil organic matter mineralization rate induced by biochar addition."@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+# =============================================================================
+# 4. Indian Nutrition, Spice & Clinical Metrics (CDNO / CMO / ONS / BFO)
+# =============================================================================
+
+isch:ISCH_0000065 a owl:Class ;
+    rdfs:label "glycemic response"@en ;
+    obo:IAO_0000115 "Post-meal blood glucose excursion following ingestion of a carbohydrate-containing food or meal."@en ;
+    oboInOwl:hasExactSynonym "postprandial glycemic response"@en ;
+    rdfs:subClassOf obo:CMO_0000046, obo:BFO_0000019 .
+
+isch:ISCH_0000066 a owl:Class ;
+    rdfs:label "iron bioavailability"@en ;
+    obo:IAO_0000115 "Fraction of ingested dietary iron that is absorbed and physiologically utilized by the body."@en ;
+    oboInOwl:hasExactSynonym "bioavailable iron"@en ;
+    rdfs:subClassOf obo:CDNO_0000026, obo:BFO_0000019 .
+
+isch:ISCH_0000067 a owl:Class ;
+    rdfs:label "mineral bioavailability"@en ;
+    obo:IAO_0000115 "Fraction of ingested dietary minerals absorbed and utilized by the body after digestion."@en ;
+    oboInOwl:hasExactSynonym "zinc bioavailability"@en ;
+    oboInOwl:hasExactSynonym "calcium bioavailability"@en ;
+    rdfs:subClassOf obo:BFO_0000019 .
+
+isch:ISCH_0000068 a owl:Class ;
+    rdfs:label "iron bioaccessibility"@en ;
+    obo:IAO_0000115 "Fraction of iron released from a food matrix during gastrointestinal digestion and rendered available for absorption."@en ;
+    rdfs:subClassOf obo:BFO_0000019 .
+
+isch:ISCH_0000069 a owl:Class ;
+    rdfs:label "curcumin supplementation"@en ;
+    obo:IAO_0000115 "Dietary administration of isolated or formulated curcumin as a nutritional or clinical intervention."@en ;
+    rdfs:subClassOf obo:BFO_0000015 .
+
+isch:ISCH_0000070 a owl:Class ;
+    rdfs:label "curcumin-piperine supplementation"@en ;
+    obo:IAO_0000115 "Co-administered dietary supplementation of curcumin with piperine to enhance curcumin absorption."@en ;
+    oboInOwl:hasExactSynonym "curcumin-piperine"@en ;
+    oboInOwl:hasExactSynonym "curcumin-piperine treatment"@en ;
+    rdfs:subClassOf isch:ISCH_0000069 .
+
+isch:ISCH_0000071 a owl:Class ;
+    rdfs:label "indian vegetarian diet"@en ;
+    obo:IAO_0000115 "A plant-centered dietary pattern prevalent in India typically emphasizing cereals, pulses, vegetables, dairy, and spices while excluding meat and fish."@en ;
+    oboInOwl:hasRelatedSynonym "lacto-vegetarian Indian diet"@en ;
+    rdfs:subClassOf obo:ONS_1000020 .

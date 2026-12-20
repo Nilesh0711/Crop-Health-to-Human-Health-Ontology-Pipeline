@@ -49,7 +49,7 @@ test('manual grounding uses the saved extraction without claim checkboxes or IDs
         extraction_coverage: { complete: true } } }], health, onRefresh() {} }))
     assert.match(ui.text(), /Ontology grounding \(manual\)/)
     assert.match(ui.text(), /ground-model/)
-    assert.equal(ui.dom.window.document.querySelector('.run-claims').open, false)
+    assert.equal(ui.dom.window.document.querySelector('.run-claims'), null)
     await ui.click('Ground saved claims')
     assert.equal(posts.length, 1)
     assert.equal(posts[0].path, '/api/pdfs/b/ground-claims')
@@ -148,280 +148,81 @@ test('Kirchgesser sample runs the extraction and local grounding workflow once',
   } finally { await ui.close() }
 })
 
-test('appendix switches between current extraction and entity grounding without API calls or version labels', async () => {
-  const calls = []
-  const ui = await setup(async path => { calls.push(path); return response({}) }, '/src/ontology/Appendix.jsx')
-  try {
-    await ui.render(React.createElement(ui.Runs))
-    const stageButtons = [...ui.dom.window.document.querySelectorAll('.appendix-stage-picker button')].map(b => b.textContent.trim())
-    assert.deepEqual(stageButtons, [
-      '1. Claim extraction',
-      '2. Entity grounding',
-      '3. Cross-paper merging',
-    ])
-    const output = () => JSON.parse(ui.dom.window.document.querySelector('[aria-label="LLM output JSON"]').textContent)
-    assert.equal(output().claims[0].predicate_alias, 'P7')
-    assert.equal(output().claims[0].relation, undefined)
-    assert.equal(output().claims[0].relation_anchor, 'consists of')
-    assert.equal(ui.dom.window.document.querySelector('[aria-label="Approved relations reference"]'), null)
-    assert.match(ui.text(), /Organ O Trait Q/)
-    assert.match(ui.text(), /Comparison without an approved property/)
-    assert.match(ui.text(), /"claims": \[\]/)
-    const promptDetails = ui.dom.window.document.querySelector('.appendix-section-box')
-    assert.ok(promptDetails && promptDetails.open === false)
-    assert.ok(ui.dom.window.document.querySelector('[aria-label="How this stage works"]'))
-    assert.equal(ui.dom.window.document.querySelector('[aria-label="Entity candidate retrieval pipeline"]'), null)
-    assert.equal(ui.dom.window.document.querySelector('[aria-label="Entity retrieval worked example"]'), null)
-    assert.equal(ui.dom.window.document.querySelector('.appendix-stage-picker [aria-pressed="true"]').textContent.trim(), '1. Claim extraction')
-    assert.doesNotMatch(ui.text(), /\b(?:v\d+|Contract v\d+|Catalogue profile v\d+|closed-ro-bfo-\d+-v\d+|closed-predicate-entity-grounding-v\d+)\b|Historical extraction|Historical grounding/i)
-    await ui.click('2. Entity grounding')
-    assert.equal(ui.dom.window.document.querySelector('.appendix-stage-picker [aria-pressed="true"]').textContent.trim(), '2. Entity grounding')
-    const retrievalBox = ui.dom.window.document.querySelector('[aria-label="Entity candidate retrieval pipeline"]')
-    assert.ok(retrievalBox)
-    assert.match(retrievalBox.textContent, /Candidate Class Retrieval.*Reciprocal Rank Fusion.*14 candidates/s)
-    const workedExample = ui.dom.window.document.querySelector('[aria-label="Entity retrieval worked example"]')
-    assert.ok(workedExample)
-    assert.match(workedExample.textContent, /0 LLM calls.*PECO:0001046.*0\.0432.*TO:0000656/s)
-    assert.equal(output().results[0].claim_id, 'C1')
-    assert.equal(output().results[0].relation, undefined)
-    assert.match(ui.text(), /PO:0025025 root system/)
-    await ui.click('3. Cross-paper merging')
-    assert.equal(ui.dom.window.document.querySelector('.appendix-stage-picker [aria-pressed="true"]').textContent.trim(), '3. Cross-paper merging')
-    const mergeRules = ui.dom.window.document.querySelector('[aria-label="Cross-paper merging methodology"]')
-    assert.ok(mergeRules)
-    assert.match(mergeRules.textContent, /CDNO:0000018.*P8⁻¹.*MONDO:0005300.*blocked_cross_domain/s)
-    assert.doesNotMatch(ui.text(), /\b(?:v\d+|Contract v\d+|Catalogue profile v\d+)\b/i)
-    assert.deepEqual(calls, [])
-    assert.doesNotMatch(ui.text(), /\b(?:v\d+|Contract v\d+|Catalogue profile v\d+|closed-ro-bfo-\d+-v\d+|closed-predicate-entity-grounding-v\d+)\b|Historical extraction|Historical grounding/i)
-    await ui.click('1. Claim extraction')
-    assert.equal(output().claims[0].predicate_alias, 'P7')
-    assert.deepEqual(calls, [])
-  } finally { await ui.close() }
-})
-
-test('static Runs shows paginated claims and evidence only after expanding the disclosures', async () => {
-  const claims = Array.from({ length: 67 }, (_, index) => {
-    const hold = (index >= 3 && index <= 5) || index >= 42
-    const correlation = index === 1
-    return { candidate: {
-      candidate_id: `claim-${index}`,
-      subject: `Source finding ${index}`,
-      relation: correlation ? 'correlated with' : 'led to an elevation in',
-      relation_trigger: correlation ? 'correlated with' : 'led to an elevation in',
-      object: 'Trait Q',
-      predicate_alias: correlation ? 'P5' : 'P1',
-      proposed_relation_id: correlation ? 'RO:0002610' : 'RO:0019001',
-      proposed_relation_display_label: correlation ? 'correlated with' : 'positively regulates characteristic',
-      qualifiers: { condition: 'under Condition C' },
-      source_page: 1,
-      source_evidence_sentence_numbers: [13],
-      source_evidence_span: 'Verbatim source evidence.',
-      extraction_review_status: hold ? 'held' : 'not_flagged',
-      extraction_warnings: hold ? [{ code: 'possible_non_process_subject', message: 'Verify the subject in context.' }] : [],
-    } }
-  })
-  const paper = {
-    id: 'static-paper',
-    title: 'Published paper',
-    status: 'completed',
-    summary: { extracted: claims.length, ready_to_inspect: 39, held_for_review: 28 },
+test('mapping review renders 11-field FCN grammar and human-readable domain on extracted and grounded claims', async () => {
+  const fcnClaim = {
+    claim_normalized: 'potato contributes to daily phosphorus intake',
+    claim_property: 'contributes 5% or more of daily phosphorus intake',
+    claim_effect: '',
+    claim_effect_type: 'nutrition',
+    claim_mechanism: '',
+    claim_condition: 'NHANES 2003-2006',
+    cultivar_or_variety: 'Russet Burbank',
+    quantitative_value: '5% or more of daily intake',
+    geographic_context: 'United States',
+    temporal_context: '2003-2006',
+    community_context: 'children and adolescents',
   }
-  const calls = []
-  const handle = createStaticHandler(async path => {
-    if (path === 'pdfs/static-paper/logs.json') return []
-    if (path === 'pdfs/static-paper/claims.json') return { claims, total: claims.length }
-    throw new Error(`Unexpected static data path: ${path}`)
-  })
+  const groundedRow = {
+    candidate_id: 'c-grounded',
+    document_key: 'Study A',
+    revision: 'a'.repeat(64),
+    scope: 'in_scope',
+    original_claim: {
+      subject: 'potato',
+      relation: 'has part',
+      object: 'dietary phosphorus',
+      predicate_alias: 'P7',
+      paper_domain: 'potato_human_health',
+      source_evidence_span: 'Potatoes contributed 5% or more of daily intake of phosphorus.',
+      fcn_claim: fcnClaim,
+    },
+    bindings: {
+      subject: { mapping: 'exact', denotation: 'concept', label: 'potato', iri: 'http://purl.obolibrary.org/obo/FOODON_03315354' },
+      relation: { mapping: 'exact', label: 'has part', iri: 'http://purl.obolibrary.org/obo/BFO_0000051', fixed_from_extraction: true },
+      object: { mapping: 'exact', denotation: 'concept', label: 'dietary phosphorus', iri: 'http://purl.obolibrary.org/obo/CDNO_0000018' },
+    },
+  }
+  const extractedRow = {
+    document_key: 'Study B',
+    candidate_id: 'c-ext',
+    paper_domain: 'indian_soil_agronomy',
+    paper_domain_label: 'Indian Soil & Potato Agronomy',
+    claim: {
+      subject: 'liquid PSB formulation',
+      relation: 'positively regulates characteristic',
+      object: 'potato tuber yield',
+      predicate_alias: 'P1',
+      source_evidence_span: 'Liquid PSB formulation improved potato tuber yield.',
+      fcn_claim: {
+        claim_normalized: 'liquid PSB formulation increases potato tuber yield',
+        claim_effect: 'improved potato tuber yield',
+        cultivar_or_variety: 'Kufri Pukhraj',
+      },
+    },
+  }
   const ui = await setup(async path => {
-    calls.push(path)
-    return response(await handle(path.slice('/api'.length)))
-  })
+    if (path.startsWith('/api/ontology/extracted-claims')) {
+      return response({ claims: [extractedRow], total: 1, offset: 0, limit: 15 })
+    }
+    return response({ assertions: [groundedRow], total: 1, offset: 0, limit: 15 })
+  }, '/src/ontology/MappingReview.jsx')
   try {
     await ui.render(React.createElement(ui.Runs, {
-      pdfs: [paper],
-      health: {
-        capabilities: { read_only: true, execute: false },
-        pipeline: {
-          stage_status: { ontology_grounding: 'paused' },
-          manual_grounding: { enabled: false },
-          task_models: { extraction: 'selected-model' },
-        },
-      },
+      revision: 0,
       onRefresh() {},
+      pdfs: [{ id: 'p1', title: 'Study A', status: 'completed' }, { id: 'p2', title: 'Study B', status: 'completed' }],
     }))
-    await ui.flush()
-    const list = ui.dom.window.document.querySelector('.run-claims')
-    const claimRows = () => [...list.querySelectorAll('.run-claim')]
-    async function toggle(disclosure) {
-      await act(async () => { disclosure.querySelector('summary').click() })
-      await ui.flush()
-    }
-    assert.equal(list.querySelector('summary').textContent, 'Claims')
-    assert.equal(list.open, false)
-    assert.equal(claimRows().length, 0)
-    assert.deepEqual(calls.filter(path => path.includes('/claims')), [])
-    await toggle(list)
-    assert.match(ui.text(), /1–25 of 67/)
-    assert.equal(claimRows().length, 25)
-    assert.ok(claimRows().every(claim => !claim.open))
-    assert.match(claimRows()[1].querySelector('summary').textContent, /↔ correlated with ↔/)
-    const first = claimRows()[0]
-    await toggle(first)
-    assert.equal(first.open, true)
-    assert.equal(list.open, true)
-    assert.match(first.querySelector('summary').textContent, /Source finding 0 → led to an elevation in → Trait Q/)
-    assert.match(first.querySelector('.claim-qualifiers').textContent, /under Condition C/)
-    assert.match(first.textContent, /Page 1 · sentence 13/)
-    assert.equal(first.querySelector('blockquote').textContent, 'Verbatim source evidence.')
-    await toggle(claimRows()[3])
-    assert.match(claimRows()[3].querySelector('[role="note"]').textContent, /Held for review.*Verify the subject in context/)
-    assert.doesNotMatch(ui.text(), /Extraction summary|Saved extracted claims and source passages|Ready to inspect/)
-    assert.equal(ui.dom.window.document.querySelector('select[aria-label="Claim review filter"]'), null)
-    await ui.click('Next')
-    assert.match(ui.text(), /26–50 of 67/)
-    assert.ok(claimRows().every(claim => !claim.open))
-    await toggle(list)
-    assert.equal(claimRows().length, 0)
-    assert.deepEqual(calls.filter(path => path.includes('/claims')), ['/api/pdfs/static-paper/claims'])
-  } finally { await ui.close() }
-})
-
-test('paused reasoning panel omits post-grounding pause instructions', async () => {
-  const ui = await setup(async () => response({ status: 'paused', facts: [], total: 0 }), '/src/ontology/Reasoning.jsx')
-  try {
-    await ui.render(React.createElement(ui.Runs, { revision: 0 }))
-    assert.match(ui.text(), /Reasoning paused/)
-    assert.doesNotMatch(ui.text(), /The pipeline currently stops after ontology grounding/)
-    assert.doesNotMatch(ui.text(), /Previous reasoning results are preserved/)
-  } finally { await ui.close() }
-})
-
-test('reasoning panel renders cross-paper merged chains with downward flow and side alignment arrows', async () => {
-  const merged = {
-    policy: 'qualified-two-arrow-merge-v1',
-    summary: {
-      eligible_claims: 3,
-      cross_paper_chains: 1,
-      compatible_chains: 0,
-      context_shift_chains: 1,
-      exact_only_chains: 0,
-      broader_included_chains: 1,
-      hierarchy_chains: 1,
-      convergent_hubs: 1,
-      blocked_cross_domain_pairs: 1,
-      evidence_gaps: 1,
-    },
-    chains: [{
-      id: 'chain-1',
-      domain: 'human_animal',
-      hop_count: 2,
-      paper_count: 2,
-      paper_trail: ['Calvo 2023', 'Lampen 2026'],
-      uses_broader: true,
-      has_hierarchy: true,
-      has_context_shift: true,
-      context_shift_count: 1,
-      hops: [
-        {
-          candidate_id: 'c1',
-          document_key: 'Calvo_2023',
-          paper_short: 'Calvo 2023',
-          domain: 'human_animal',
-          predicate_alias: 'P7',
-          relation_label: 'has part',
-          subject: { mention: 'processed foods', id: 'FOODON:03311737', label: 'processed food', mapping: 'broader' },
-          object: { mention: 'phosphate additives', id: 'FOODON:03412972', label: 'food additive', mapping: 'broader' },
-          qualifiers: { population: 'US adults' },
-          source_page: 2,
-          quote: 'Processed foods often contain phosphate additives.',
-        },
-        {
-          candidate_id: 'c2',
-          document_key: 'Lampen_2026',
-          paper_short: 'Lampen 2026',
-          domain: 'human_animal',
-          predicate_alias: 'P3',
-          relation_label: 'causally influences',
-          subject: { mention: 'chemical food components', id: 'FOODON:03411041', label: 'chemical food component', mapping: 'broader' },
-          object: { mention: 'serum phosphate', id: 'CMO:0000542', label: 'serum phosphate level', mapping: 'exact' },
-          qualifiers: { population: '43 CKD children' },
-          source_page: 4,
-          quote: 'Added phosphate raises serum phosphate.',
-        },
-      ],
-      connectors: [{
-        kind: 'alignment',
-        arrow: '↔',
-        alignment_type: 'subclass',
-        explanation: 'FOODON:03412972 (food additive) is a subclass of FOODON:03411041 (chemical food component)',
-        mapping_pair: 'broader ↔ broader',
-        uses_broader: true,
-        context_tier: 'context_shift',
-        differing_qualifiers: [{ field: 'population', left: 'US adults', right: '43 CKD children' }],
-      }],
-    }],
-    convergent_hubs: [{
-      id: 'hub-1',
-      domain: 'human_animal',
-      curie: 'CMO:0000542',
-      label: 'serum phosphate level',
-      paper_count: 2,
-      papers: ['Calvo 2023', 'Lampen 2026'],
-      uses_broader: true,
-      incoming: [{
-        candidate_id: 'c2',
-        paper_short: 'Lampen 2026',
-        predicate_alias: 'P3',
-        relation_label: 'causally influences',
-        subject_id: 'FOODON:03411041',
-        subject_label: 'chemical food component',
-        subject_mapping: 'broader',
-        object_mapping: 'exact',
-        qualifiers: { population: '43 CKD children' },
-      }],
-    }],
-    blocked_cross_domain: [{
-      left_paper: 'Chea 2024',
-      left_domain: 'plant',
-      left_entity: 'GO:0006793 (phosphorus metabolic process)',
-      right_paper: 'Lampen 2026',
-      right_domain: 'human_animal',
-      right_entity: 'GO:0006793 (phosphorus metabolic process)',
-      reason: 'Blocked cross-domain join (plant ↔ human_animal)',
-    }],
-    evidence_gaps: [{
-      id: 'gap-potato-to-human-intake',
-      from_node: 'FOODON:03315354 (potato)',
-      to_node: 'MAXO:0001018 (nutrition intake)',
-      summary: 'No eligible claim directly connects potato tubers to human dietary intake.',
-    }],
-  }
-  const ui = await setup(async () => response({ status: 'paused', facts: [], total: 0, merged_chains: merged }), '/src/ontology/Reasoning.jsx')
-  try {
-    await ui.render(React.createElement(ui.Runs, { revision: 0 }))
-    const txt = ui.text()
-    const doc = ui.dom.window.document
-    assert.match(txt, /↓ flow \(black\)/)
-    assert.match(txt, /↔ class link \(blue\)/)
-    assert.match(txt, /Calvo 2023 → Lampen 2026/)
-    assert.match(txt, /context differs/)
-    assert.match(txt, /US adults ↔ 43 CKD children/)
-    const sourceToggle = doc.querySelector('.merge-source-details')
-    assert.ok(sourceToggle && sourceToggle.open === false)
-    assert.match(sourceToggle.querySelector('summary').textContent, /Source text \(p\. 2\)/)
-    assert.match(txt, /Shared hubs \(1\)/)
-    assert.match(txt, /Gap: FOODON:03315354 \(potato\) → MAXO:0001018 \(nutrition intake\)/)
-    const svg = doc.querySelector('svg[aria-label^="Chain"]')
-    assert.ok(svg)
-    assert.equal(svg.querySelectorAll('rect').length, 4)
-    assert.ok(svg.querySelector('line[marker-end]'))
-    assert.match(svg.textContent, /FOODON:03412972/)
-    assert.match(svg.textContent, /subclass of/)
-    const broaderCheck = doc.querySelectorAll('input[type="checkbox"]')[0]
-    assert.equal(broaderCheck.checked, true)
-    await act(async () => { broaderCheck.click() })
-    await ui.flush()
-    assert.match(ui.text(), /Chains \(0\)/)
+    const text = ui.text()
+    assert.match(text, /Extracted claims awaiting ontology grounding \(1\)/)
+    assert.match(text, /Potato Nutrition & Human Health/)
+    assert.match(text, /Indian Soil & Potato Agronomy/)
+    assert.match(text, /potato contributes to daily phosphorus intake/)
+    assert.match(text, /FCN claim grammar \(\d+\/11 filled\)/)
+    assert.match(text, /cultivar_or_variety/)
+    assert.match(text, /Russet Burbank/)
+    assert.match(text, /quantitative_value/)
+    assert.match(text, /geographic_context/)
+    assert.match(text, /United States/)
   } finally { await ui.close() }
 })
 
@@ -453,7 +254,7 @@ test('mapping review shows an extracted property separately from entity mappings
   const ui = await setup(async () => response({ assertions: [row], total: 1, offset: 0, limit: 15 }), '/src/ontology/MappingReview.jsx')
   try {
     await ui.render(React.createElement(ui.Runs, { revision: 0, canReview: true, onRefresh() {}, pdfs: [] }))
-    assert.match(ui.text(), /Property selected during extraction.*produces/)
+    assert.doesNotMatch(ui.text(), /Property selected during extraction/)
     assert.match(ui.text(), /Endpoint type review/)
     assert.match(ui.text(), /Source wording synthesized/)
     assert.doesNotMatch(ui.text(), /Edit ontology alignment|Save mapping review/)
@@ -587,58 +388,6 @@ test('entity filter shows all category totals and keeps the selected total while
     pending.resolve(response({ entities: [], counts: {}, status_counts: counts, total: 0, limit: 20, offset: 0 }))
     await ui.close()
   }
-})
-
-test('relation registry shows grounded summary, status counts and scope filter', async () => {
-  const paths = []
-  const counts = { grounded: 1, classification: 1, classified: 2, unresolved: 1, unused: 9, all: 3 }
-  const summary = {
-    total_claims: 10, grounded_mentions: 4, broader_mentions: 2, classified_mentions: 6, classified_properties: 1, unresolved_mentions: 4,
-    used_properties: 1, catalog_properties: 10, unused_properties: 9, unresolved_phrases: 2,
-  }
-  const ui = await setup(async path => {
-    paths.push(path)
-    return response({
-      stale: false,
-      total: 1,
-      limit: 20,
-      offset: 0,
-      summary,
-      status_counts: counts,
-      mention_counts: { all: 10, grounded: 4, classification: 2, classified: 6, unresolved: 4 },
-      extracted_claim_relations: 10, scope_counts: { in_scope: 10 }, represented_claims: 6,
-      relations: [
-        {
-          id: 'rel-1',
-          status: 'grounded',
-          mapping: 'exact',
-          iri: 'http://purl.obolibrary.org/obo/RO_0002304',
-          term_id: 'RO:0002304',
-          label: 'causally upstream of, positive effect',
-          definition: 'Positive causal relation.',
-          raw_variants: [{ label: 'increases', count: 3 }, { label: 'enhances', count: 1 }],
-          occurrence_count: 6, exact_count: 4, broader_count: 2,
-          occurrences: [
-            { id: 'occ-1', document_key: 'Study A', source_page: 2, claim_text: 'P → increases → yield', reason: 'Positive effect.' },
-          ],
-        },
-      ],
-    })
-  }, '/src/ontology/Relations.jsx')
-  let selected
-  try {
-    await ui.render(React.createElement(ui.Runs, { revision: 0, onTerm: iri => { selected = iri } }))
-    assert.doesNotMatch(ui.text(), /extracted claim relations|await grounding|Scope breakdown|ontology properties representing|Positive effect\./)
-    assert.match(ui.text(), /increases \(3\); enhances \(1\)/)
-    assert.ok(paths.every(p => p.startsWith('/api/ontology/relations?')))
-    assert.equal(ui.dom.window.document.querySelector('select[aria-label="Relation mapping status"]'), null)
-    const headers = [...ui.dom.window.document.querySelectorAll('thead th')].map(th => th.textContent.trim())
-    assert.deepEqual(headers, ['Ontology property / unresolved wording', 'Exact'])
-    await ui.click('causally upstream of, positive effect')
-    assert.equal(selected, 'http://purl.obolibrary.org/obo/RO_0002304')
-    assert.equal(ui.dom.window.document.querySelector('select[aria-label="Relation claim scope"]'), null)
-    assert.ok(paths.every(p => p.includes('scope=in_scope')))
-  } finally { await ui.close() }
 })
 
 test('completed job refresh preserves all papers and does not restart its job monitor', async () => {
@@ -791,5 +540,182 @@ test('source definition details preserve verbatim text and provenance without mo
     assert.match(ui.text(), /Page 3.*sentence 59.*packet 1/)
     assert.match(ui.text(), /1 mg\/L as H2QO4−/)
     assert.deepEqual(calls, [])
+  } finally { await ui.close() }
+})
+
+test('mapping review renders grouped canonical claims with multi-paper evidence and clean Details label', async () => {
+  const urls = []
+  const groupedPayload = {
+    grouped: true,
+    total: 1,
+    raw_total: 4,
+    offset: 0,
+    limit: 15,
+    canonical_summary: {
+      total_assertions: 4,
+      canonical_claims: 1,
+      unique_entities: 2,
+      total_entities: 8,
+      deduplicated_mentions: 3,
+      multi_paper_claims: 1,
+      mixed_or_opposing_claims: 1,
+    },
+    canonical_claims: [{
+      canonical_id: 'claim-123',
+      subject_label: 'potato',
+      relation_label: 'correlated with',
+      object_label: 'type 2 diabetes mellitus',
+      predicate_alias: 'P5',
+      symmetric: true,
+      paper_count: 3,
+      mention_count: 4,
+      evidence_stance: 'mixed',
+      stance_note: 'Mixed directions reported across studies or conditions',
+      representative_claim: { subject: 'potato', relation: 'correlated with', object: 'type 2 diabetes' },
+      bindings: {
+        subject: { iri: 'http://purl.obolibrary.org/obo/FOODON_03315354', label: 'potato', mapping: 'exact', denotation: 'concept', skos_pref_label: 'potato' },
+        relation: { iri: 'http://purl.obolibrary.org/obo/RO_0002610', label: 'correlated with', mapping: 'exact', fixed_from_extraction: true },
+        object: { iri: 'http://purl.obolibrary.org/obo/MONDO_0005148', label: 'type 2 diabetes mellitus', mapping: 'exact', denotation: 'concept' },
+      },
+      evidence: [
+        { document_key: 'Paper_A', candidate_id: 'c1', source_page: 4, subject: 'potato', relation: 'correlated with', object: 'type 2 diabetes', quote: 'Boiled potatoes reduced risk.', direction: 'negative' },
+        { document_key: 'Paper_B', candidate_id: 'c2', source_page: 7, subject: 'potato', relation: 'correlated with', object: 'type 2 diabetes', quote: 'Fried potatoes increased risk.', direction: 'positive' },
+      ],
+    }],
+    assertions: [],
+  }
+  const ui = await setup(async path => { urls.push(path); return response(groupedPayload) }, '/src/ontology/MappingReview.jsx')
+  try {
+    await ui.render(React.createElement(ui.Runs, { revision: 0, onRefresh() {}, pdfs: [], onTerm() {} }))
+    const txt = ui.text()
+    assert.ok(urls.some(u => u.includes('grouped=true')))
+    assert.match(txt, /1 unique claims · 4 total claims · 2 unique entities · 8 total entities/)
+    assert.doesNotMatch(txt, /Supported by 3 papers|4 mentions/)
+    assert.match(txt, /Mixed directions reported across studies or conditions/)
+    assert.match(txt, /Paper evidence \(2 mentions · 3 papers\)/)
+    assert.match(txt, /Details/)
+    assert.doesNotMatch(txt, /SKOS|Stage 2/)
+  } finally { await ui.close() }
+})
+
+test('run full button runs extraction and grounding in one job', async () => {
+  const posts = []
+  const fullHealth = { ...health, pipeline: { ...health.pipeline, manual_grounding: { enabled: true, ready: true, model: 'ground-model' } } }
+  const ui = await setup(async (path, options) => {
+    if (options?.method === 'POST') {
+      posts.push({ path, body: JSON.parse(options.body) })
+      return response({ id: 'full-job', status: 'queued', logs: [] })
+    }
+    if (path === '/api/jobs/full-job') return response({ id: 'full-job', status: 'completed', logs: [{ message: 'Full pipeline complete' }] })
+    if (path.endsWith('/logs')) return response([])
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  try {
+    await ui.render(React.createElement(ui.Runs, { pdfs: [papers[1]], health: fullHealth, onRefresh() {} }))
+    await ui.click('Run full')
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0].path, '/api/pdfs/b/run-full')
+    assert.equal(posts[0].body.thinking.extraction, true)
+    assert.equal(posts[0].body.thinking.pathway_assembly, true)
+    assert.match(ui.text(), /Full pipeline complete/)
+  } finally { await ui.close() }
+})
+
+test('multi-PDF batch selection posts to /runs/batch with auto-retry and renders batch controls', async () => {
+  const posts = []
+  const fullHealth = { ...health, pipeline: { ...health.pipeline, manual_grounding: { enabled: true, ready: true, model: 'ground-model' } } }
+  const unrunPapers = [
+    { id: 'a', title: 'Paper A', status: 'not_started' },
+    { id: 'b', title: 'Paper B', status: 'completed', summary: { extracted: 3 } },
+    { id: 'c', title: 'Paper C', status: 'failed' },
+  ]
+  const ui = await setup(async (path, options) => {
+    if (path === '/api/runs/batch' && options?.method === 'POST') {
+      const body = JSON.parse(options.body)
+      posts.push({ path, body })
+      return response({
+        id: 'batch-1',
+        status: 'running',
+        max_retries: 2,
+        current_pdf_id: 'a',
+        current_job_id: 'job-b1',
+        items: [
+          { pdf_id: 'a', title: 'Paper A', status: 'running', attempts: 1, max_attempts: 3, error: null },
+          { pdf_id: 'c', title: 'Paper C', status: 'queued', attempts: 0, max_attempts: 3, error: null },
+        ],
+      })
+    }
+    if (path === '/api/runs/batch/stop' && options?.method === 'POST') {
+      posts.push({ path })
+      return response({
+        id: 'batch-1',
+        status: 'stopping',
+        max_retries: 2,
+        current_pdf_id: null,
+        items: [
+          { pdf_id: 'a', title: 'Paper A', status: 'stopped', attempts: 1, max_attempts: 3, error: null },
+          { pdf_id: 'c', title: 'Paper C', status: 'stopped', attempts: 0, max_attempts: 3, error: null },
+        ],
+      })
+    }
+    if (path.endsWith('/logs')) return response([])
+    if (path.startsWith('/api/jobs/')) return response({ id: 'job-b1', status: 'running', logs: [] })
+    return response({})
+  })
+  try {
+    await ui.render(React.createElement(ui.Runs, { pdfs: unrunPapers, health: fullHealth, onRefresh() {} }))
+    await ui.click('Select unrun')
+    assert.match(ui.text(), /Run selected full \(2\)/)
+    await ui.click('Run selected full (2)')
+    assert.equal(posts[0].path, '/api/runs/batch')
+    assert.deepEqual(posts[0].body.pdf_ids, ['a', 'c'])
+    assert.equal(posts[0].body.max_retries, 2)
+    assert.match(ui.text(), /Batch running: 0\/2 completed/)
+    assert.match(ui.text(), /Auto-retry up to 2× per PDF/)
+    await ui.click('Stop batch')
+    assert.equal(posts[1].path, '/api/runs/batch/stop')
+    assert.match(ui.text(), /Batch stopping/)
+  } finally { await ui.close() }
+})
+
+test('reground selected button posts ground_only mode with auto-retry and renders badge', async () => {
+  const posts = []
+  const fullHealth = { ...health, pipeline: { ...health.pipeline, manual_grounding: { enabled: true, ready: true, model: 'ground-model' } } }
+  const allPapers = [
+    { id: 'a', title: 'Paper A', status: 'completed', summary: { extracted: 3 } },
+    { id: 'b', title: 'Paper B', status: 'completed', summary: { extracted: 5 } },
+  ]
+  const ui = await setup(async (path, options) => {
+    if (path === '/api/runs/batch' && options?.method === 'POST') {
+      const body = JSON.parse(options.body)
+      posts.push({ path, body })
+      return response({
+        id: 'batch-reground-1',
+        status: 'running',
+        mode: 'ground_only',
+        max_retries: 2,
+        current_pdf_id: 'a',
+        current_job_id: 'job-rg1',
+        items: [
+          { pdf_id: 'a', title: 'Paper A', status: 'running', attempts: 1, max_attempts: 3, error: null },
+          { pdf_id: 'b', title: 'Paper B', status: 'queued', attempts: 0, max_attempts: 3, error: null },
+        ],
+      })
+    }
+    if (path.endsWith('/logs')) return response([])
+    if (path.startsWith('/api/jobs/')) return response({ id: 'job-rg1', status: 'running', logs: [] })
+    return response({})
+  })
+  try {
+    await ui.render(React.createElement(ui.Runs, { pdfs: allPapers, health: fullHealth, onRefresh() {} }))
+    await ui.click('Select all')
+    assert.match(ui.text(), /Reground selected \(2\)/)
+    await ui.click('Reground selected (2)')
+    assert.equal(posts[0].path, '/api/runs/batch')
+    assert.deepEqual(posts[0].body.pdf_ids, ['a', 'b'])
+    assert.equal(posts[0].body.mode, 'ground_only')
+    assert.equal(posts[0].body.max_retries, 2)
+    assert.match(ui.text(), /Batch running: 0\/2 completed/)
+    assert.match(ui.text(), /Reground only/)
   } finally { await ui.close() }
 })

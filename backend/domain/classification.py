@@ -66,31 +66,98 @@ def comparison_complete(row):
 
 
 def classification_counts(rows, reference):
-    included = [r for r in rows if r.get('scope') == 'in_scope']
-    exact = sum(r.get('bindings', {}).get('relation', {}).get('mapping') == 'exact'
-                and relation_accepted(r, reference) for r in included)
-    broader = sum(r.get('bindings', {}).get('relation', {}).get('mapping') == 'broader'
-                  and relation_accepted(r, reference) for r in included)
-    proposed_under_review = sum(
-        binding_classified(r.get('bindings', {}).get('relation', {}), 'relation', reference)
-        and not relation_accepted(r, reference) for r in included)
-    type_conflicts = sum(relation_property_type_status(r, reference) == 'incompatible' for r in included)
-    missing_endpoint = sum(relation_property_type_status(r, reference) == 'missing_required_endpoint' for r in included)
-    type_reviews = sum(relation_property_type_status(r, reference) == 'insufficient_type_info' for r in included)
-    endpoint_warns = sum(len(warned_endpoint_roles(r, reference)) for r in included)
-    mapping_warns = sum(bool(row_mapping_warnings(r, reference)) for r in included)
-    return {'measured_comparisons': sum(bool(r.get('comparison_assessment')) for r in included),
-            'complete_measured_comparisons': sum(comparison_complete(r) for r in included),
-            'classified_endpoint_mentions': sum(endpoint_accepted(r, k, reference)
-                for r in included for k in ('subject', 'object')),
-            'endpoint_review_warning_mentions': endpoint_warns,
-            'mapping_review_warning_claims': mapping_warns,
-            'classified_relation_mentions': exact + broader, 'exact_relation_mentions': exact,
-            'broader_relation_mentions': broader,
-            'proposed_relation_under_review_mentions': proposed_under_review,
-            'property_type_conflict_claims': type_conflicts,
-            'property_type_missing_endpoint_claims': missing_endpoint,
-            'property_type_review_claims': type_reviews,
-            'classified_claims': sum(classification_complete(r, reference) for r in rows),
-            'classification_review_claims': sum(r.get('scope') != 'out_of_scope'
-                and review_status(r) != 'rejected' and not classification_complete(r, reference) and not comparison_complete(r) for r in rows)}
+    exact = 0
+    broader = 0
+    proposed_under_review = 0
+    type_conflicts = 0
+    missing_endpoint = 0
+    type_reviews = 0
+    endpoint_warns = 0
+    mapping_warns = 0
+    measured_comparisons = 0
+    complete_measured_comparisons = 0
+    classified_endpoint_mentions = 0
+    classified_claims = 0
+    classification_review_claims = 0
+    for r in rows:
+        scope = r.get('scope')
+        rev_status = review_status(r)
+        bindings = r.get('bindings', {})
+        rel_binding = bindings.get('relation', {})
+        warns = row_mapping_warnings(r, reference)
+        warned_roles = {w.get('role') for w in warns if w.get('role') in ('subject', 'object')}
+        warned_rel = any(w.get('role') == 'relation' for w in warns)
+        ptype_status = relation_property_type_status(r, reference)
+        rel_classified = binding_classified(rel_binding, 'relation', reference)
+        is_measured = bool((r.get('original_claim') or {}).get('measured_comparison'))
+        rel_ok = bool(
+            not is_measured
+            and rev_status not in {'held', 'rejected'}
+            and not warned_rel
+            and not rel_binding.get('under_review')
+            and rel_classified
+            and ptype_status not in {'incompatible', 'missing_required_endpoint'}
+        )
+        subj_ok = bool(binding_classified(bindings.get('subject', {}), 'subject', reference) and 'subject' not in warned_roles)
+        obj_ok = bool(binding_classified(bindings.get('object', {}), 'object', reference) and 'object' not in warned_roles)
+        comp_ok = bool(
+            scope == 'in_scope'
+            and r.get('comparison_assessment', {}).get('complete')
+            and rev_status not in {'held', 'rejected'}
+            and not r.get('mapping_consistency_warnings')
+            and not r.get('mapping_review_warnings')
+        )
+        class_ok = bool(
+            not is_measured
+            and not any((b.get('components') or {}).get('grounding_completeness') in {'held', 'partial'} for b in bindings.values())
+            and scope == 'in_scope'
+            and rev_status not in {'held', 'rejected'}
+            and not r.get('mapping_consistency_warnings')
+            and not warns
+            and rel_ok
+            and subj_ok
+            and obj_ok
+        )
+        if scope == 'in_scope':
+            rel_mapping = rel_binding.get('mapping')
+            if rel_ok:
+                if rel_mapping == 'exact':
+                    exact += 1
+                elif rel_mapping == 'broader':
+                    broader += 1
+            elif rel_classified:
+                proposed_under_review += 1
+            if ptype_status == 'incompatible':
+                type_conflicts += 1
+            elif ptype_status == 'missing_required_endpoint':
+                missing_endpoint += 1
+            elif ptype_status == 'insufficient_type_info':
+                type_reviews += 1
+            endpoint_warns += len(warned_roles)
+            if warns:
+                mapping_warns += 1
+            if r.get('comparison_assessment'):
+                measured_comparisons += 1
+            if comp_ok:
+                complete_measured_comparisons += 1
+            classified_endpoint_mentions += int(subj_ok) + int(obj_ok)
+        if class_ok:
+            classified_claims += 1
+        if scope != 'out_of_scope' and rev_status != 'rejected' and not class_ok and not comp_ok:
+            classification_review_claims += 1
+    return {
+        'measured_comparisons': measured_comparisons,
+        'complete_measured_comparisons': complete_measured_comparisons,
+        'classified_endpoint_mentions': classified_endpoint_mentions,
+        'endpoint_review_warning_mentions': endpoint_warns,
+        'mapping_review_warning_claims': mapping_warns,
+        'classified_relation_mentions': exact + broader,
+        'exact_relation_mentions': exact,
+        'broader_relation_mentions': broader,
+        'proposed_relation_under_review_mentions': proposed_under_review,
+        'property_type_conflict_claims': type_conflicts,
+        'property_type_missing_endpoint_claims': missing_endpoint,
+        'property_type_review_claims': type_reviews,
+        'classified_claims': classified_claims,
+        'classification_review_claims': classification_review_claims,
+    }

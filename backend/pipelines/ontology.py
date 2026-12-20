@@ -11,6 +11,8 @@ from backend.ontology.inventory_policy import inventory_stale
 from backend.ontology.inventory import open_inventory
 from backend.ontology.registry import entity_registry
 from backend.ontology.policies import ENTITY_GROUNDING_POLICY
+from backend.stages.ontology_grounding.canonical_registry import CanonicalEntityRegistry
+from backend.stages.ontology_grounding.claim_deduplication import build_canonical_claims
 from backend.stages.ontology_grounding.grounder import ground_claims, claim_signature, GROUNDING_POLICY
 from backend.stages.ontology_grounding.grouping import evidence_groups, group_signature, CONSISTENCY_POLICY
 from backend.stages.ontology_grounding.source_context import definition_context_stale
@@ -61,7 +63,9 @@ def current_assertions(root, reference):
 def rebuild(root, reference=None):
     reference = reference or load_catalog()
     rows, stale = current_assertions(root, reference)
-    registry, edges = entity_registry(rows), []
+    reg_path = root / DIRECTORY / 'entity_registry.json'
+    canonical_reg = CanonicalEntityRegistry.load(reg_path) if reg_path.is_file() else None
+    registry, edges = entity_registry(rows, canonical_registry=canonical_reg), []
     for row in ([] if POST_GROUNDING_STAGES_PAUSED else rows):
         if not row['assembly_eligible']:
             continue
@@ -83,13 +87,18 @@ def rebuild(root, reference=None):
                   'facts': [], 'issues': [], 'counts': {'asserted': 0, 'derived': 0, 'issues': 0},
                   'coverage': {'assessed': False, 'supported_fragment': [], 'complete_owl_consistency': False}}
                  if POST_GROUNDING_STAGES_PAUSED else reason(reference, rows))
+    canonical_claims = build_canonical_claims(rows, reference=reference)
     state = {'version': 2, 'policy': 'ontology-grounded-identity-v2', 'completed_at': utc_now(),
         'catalog_signature': reference.signature, 'rules_signature': reference.rules_signature,
         'source_inventory': inventory_signature(root), 'profile': reference.profile,
         'assertions': rows, 'stale_assertions': stale,
         'entities': registry,
+        'canonical_entity_registry': canonical_reg.stats() if canonical_reg else None,
+        'canonical_claims': canonical_claims,
         'merged_chains': build_merged_chains(rows, reference),
         'counts': {**classification_counts(rows, reference), 'claims': len(rows), 'entities': len(registry),
+                   'canonical_claims': canonical_claims['summary']['canonical_claims'],
+                   'multi_paper_claims': canonical_claims['summary']['multi_paper_claims'],
                    'mapped_claims': sum(r['assembly_eligible'] for r in rows),
                    'grounded_entities': sum(e['status'] == 'grounded' for e in registry),
                    'grounded_mentions': sum(len(e['occurrences']) for e in registry if e['status'] == 'grounded'),
@@ -171,8 +180,11 @@ def run_grounding(root, output, candidates, client, settings, emit, *, reference
     emit('info', 'Lexical search supplies up to 14 candidates per endpoint. Each claim retains its extracted predicate.'
          if entity_only else f'Lexical search supplies up to 14 class choices per endpoint and 10 relation choices per claim '
          f'from {len(reference.profile["allowed_object_properties"])} searchable properties.')
+    registry_path = root / DIRECTORY / 'entity_registry.json'
     rows = ground_claims(candidates, output, reference, client, encoder=encoder,
-                        batch_size=1, workers=5, emit=emit, inventory=inventory, preserve_unselected=preserve_unselected)
+                        batch_size=1, workers=5, emit=emit, inventory=inventory,
+                        preserve_unselected=preserve_unselected, canonical_registry_path=registry_path,
+                        enrich_entities=True)
     check_cancelled()
     if POST_GROUNDING_STAGES_PAUSED:
         emit('info', POST_GROUNDING_PAUSED_MESSAGE)
@@ -180,6 +192,7 @@ def run_grounding(root, output, candidates, client, settings, emit, *, reference
         emit('stage', 'Reasoning over imported named axioms and reviewed context-guarded rules')
     state, reasoning = rebuild(root, reference)
     local_registry = entity_registry(rows)
+    canonical_stats = CanonicalEntityRegistry.load(registry_path).stats()
     summary = {**classification_counts(rows, reference), 'classification_policy': CLASSIFICATION_POLICY,
                'scope': dict(Counter(r['scope'] for r in rows)), 'claims': len(rows),
                'mapped_claims': sum(r['assembly_eligible'] for r in rows),
@@ -191,6 +204,7 @@ def run_grounding(root, output, candidates, client, settings, emit, *, reference
                'shared_concepts': sum(e['shared_concept'] and len(e['occurrences']) > 1 for e in local_registry),
                'vocabulary_gaps': sum(len(e['occurrences']) for e in local_registry if e['status'] == 'vocabulary_gap'),
                'global_registry_counts': state['counts'],
+               'canonical_entity_registry': canonical_stats,
                'reasoning': reasoning['counts'], 'reasoning_coverage': reasoning['coverage'],
                'post_grounding_stages_paused': POST_GROUNDING_STAGES_PAUSED,
                'stage_status': stage_status()}

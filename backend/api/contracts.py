@@ -27,10 +27,22 @@ class RunOptions(BaseModel):
     extraction_generation_budget: int = Field(
         default_factory=lambda: Settings().extraction_min_output_budget, ge=8192, le=50000,
         description='Initial generation allowance shared by reasoning and the final answer')
+    paper_domain: Literal[
+        'auto',
+        'indian_soil_agronomy',
+        'potato_composition_processing',
+        'potato_human_health',
+    ] = 'auto'
 
 class GroundingOptions(BaseModel):
     model_config = ConfigDict(extra='forbid')
     thinking: ThinkingOptions = Field(default_factory=ThinkingOptions)
+
+
+class BatchRunOptions(RunOptions):
+    pdf_ids: list[str] = Field(min_length=1, max_length=200)
+    max_retries: int = Field(default=2, ge=0, le=5)
+    mode: Literal['full', 'ground_only'] = 'full'
 
 
 class SourceReviewOptions(BaseModel):

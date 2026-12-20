@@ -126,12 +126,17 @@ export function assertionEligible(row) {
     && ['subject', 'object'].every(role => ['exact', 'broader'].includes(bindings[role]?.mapping) && bindings[role]?.iri))
 }
 
-const INVENTORY_SIGNATURE = 'scoped-index-hybrid-rrf-v10:ef09c613b18a829fcf63cb1798ed86a1739396acb4cb7a41a73221f3a03a4951:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139'
+const INVENTORY_SIGNATURE = 'scoped-index-hybrid-rrf-v10:dbdcc7c40b1ea31e0b5042c7a490f85456c3f65ebb885192c89dd40e4bc434e9:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139'
+const COMPATIBLE_INVENTORY_SIGNATURES = new Set([
+  INVENTORY_SIGNATURE,
+  'scoped-index-hybrid-rrf-v10:9151023c6dd47db321da028f9ce8b2d9b1b71c75514dab84ba66e8f59829612d:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139',
+  'scoped-index-hybrid-rrf-v10:ef09c613b18a829fcf63cb1798ed86a1739396acb4cb7a41a73221f3a03a4951:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139',
+])
 export const CLASSIFICATION_POLICY = 'ontology-classification-coverage-v6'
 
 function bindingClassified(binding = {}, role, terms) {
   const retrieved = role !== 'relation' && binding.retrieved_term?.iri === binding.iri && binding.retrieved_term?.kind === 'class'
-    && binding.retrieved_term?.inventory_signature === INVENTORY_SIGNATURE
+    && COMPATIBLE_INVENTORY_SIGNATURES.has(binding.retrieved_term?.inventory_signature)
   const term = retrieved ? { ...binding.retrieved_term, selectable: true } : terms[binding.iri]
   return Boolean(['exact', 'broader'].includes(binding.mapping) && term?.selectable
     && (role !== 'relation' || binding.mapping !== 'exact' || directPropertyAllowed(binding.iri))
@@ -263,7 +268,7 @@ export function createStaticHandler(fetchJson) {
       searchText.set(row, JSON.stringify(row.original_claim || {}).toLowerCase())
     }
     const policyStale = rows.some(row => !['established-only-context-grounding-v17', 'closed-predicate-entity-grounding-v20'].includes(row.policy)
-      || ((row.inventory_signature || ['scoped-index-hybrid-rrf-v10', 'scoped-index-hybrid-rrf-v9', 'scoped-index-hybrid-rrf-v8', 'scoped-index-hybrid-rrf-v7', 'scoped-index-lexical-typed-shortlists-v6', 'scoped-index-lexical-typed-shortlists-v5', 'scoped-index-lexical-typed-shortlists-v4', 'scoped-index-core-and-relation-shortlists-v3', 'scoped-index-core-and-relation-shortlists-v2', 'scoped-formula-exact-bm25-v1'].includes(row.class_selection_policy)) && row.inventory_signature !== INVENTORY_SIGNATURE)
+      || ((row.inventory_signature || ['scoped-index-hybrid-rrf-v10', 'scoped-index-hybrid-rrf-v9', 'scoped-index-hybrid-rrf-v8', 'scoped-index-hybrid-rrf-v7', 'scoped-index-lexical-typed-shortlists-v6', 'scoped-index-lexical-typed-shortlists-v5', 'scoped-index-lexical-typed-shortlists-v4', 'scoped-index-core-and-relation-shortlists-v3', 'scoped-index-core-and-relation-shortlists-v2', 'scoped-formula-exact-bm25-v1'].includes(row.class_selection_policy)) && !COMPATIBLE_INVENTORY_SIGNATURES.has(row.inventory_signature))
       || row.classification_policy !== CLASSIFICATION_POLICY
       || row.eligibility_policy !== 'grounded-predicate-eligibility-v7'
       || row.consistency_policy !== 'document-context-interpretation-v3')
@@ -305,12 +310,35 @@ export function createStaticHandler(fetchJson) {
       }
     }
     const groupedMap = new Map()
+    const dedupeStrs = items => {
+      const seen = new Set()
+      const out = []
+      for (const raw of items || []) {
+        const text = String(raw || '').trim()
+        if (!text) continue
+        const low = text.toLowerCase()
+        if (!seen.has(low)) {
+          seen.add(low)
+          out.push(text)
+        }
+      }
+      return out
+    }
     for (const e of normalized) {
       const key = `${(e.label || '').trim().toLowerCase()}\0${e.iri || ''}\0${e.mapping || ''}\0${e.status || ''}\0${e.alignment_category || ''}`
       if (!groupedMap.has(key)) {
-        groupedMap.set(key, { ...e, occurrences: [...(e.occurrences || [])] })
+        groupedMap.set(key, {
+          ...e,
+          skos_alt_labels: dedupeStrs(e.skos_alt_labels),
+          skos_hidden_labels: dedupeStrs(e.skos_hidden_labels),
+          occurrences: [...(e.occurrences || [])],
+        })
       } else {
-        groupedMap.get(key).occurrences.push(...(e.occurrences || []))
+        const cur = groupedMap.get(key)
+        cur.occurrences.push(...(e.occurrences || []))
+        cur.skos_alt_labels = dedupeStrs([...(cur.skos_alt_labels || []), ...(e.skos_alt_labels || [])])
+        cur.skos_hidden_labels = dedupeStrs([...(cur.skos_hidden_labels || []), ...(e.skos_hidden_labels || [])])
+        if (!cur.entity_card && e.entity_card) cur.entity_card = e.entity_card
       }
     }
     const uniqueList = [...groupedMap.values()]
@@ -599,14 +627,139 @@ export function createStaticHandler(fetchJson) {
         if (needle && !searchText.get(row).includes(needle)) return false
         return true
       })
-      result = {
-        assertions: rows.slice(offset, offset + limit),
-        counts: classificationCounts(rows, terms),
-        total: rows.length,
-        offset,
-        limit,
-        stale,
-        unprocessed_documents: [],
+      const grouped = params.get('grouped') === 'true' || params.get('grouped') === '1'
+      if (grouped) {
+        const groups = new Map()
+        for (const r of rows) {
+          const orig = r.original_claim || {}
+          const sb = r.bindings?.subject || {}
+          const rb = r.bindings?.relation || {}
+          const ob = r.bindings?.object || {}
+          const sIri = String(sb.iri || '').trim()
+          const rIri = String(rb.iri || orig.proposed_relation_iri || '').trim()
+          const oIri = String(ob.iri || '').trim()
+          const symmetric = orig.predicate_alias === 'P5' || rIri.endsWith('RO_0002610') || orig.proposed_relation_directed === false
+          const isGrounded = Boolean(
+            sIri && rIri && oIri
+            && ['exact', 'broader'].includes(sb.mapping)
+            && ['exact', 'broader'].includes(ob.mapping),
+          )
+          let key
+          if (isGrounded) {
+            const [sk, ok] = symmetric ? [sIri, oIri].sort() : [sIri, oIri]
+            key = `g\0${sk}\0${rIri}\0${ok}`
+          } else {
+            key = `s\0${String(orig.subject || '').trim().toLowerCase()}\0${rIri || String(orig.relation || '').trim().toLowerCase()}\0${String(orig.object || '').trim().toLowerCase()}`
+          }
+          if (!groups.has(key)) groups.set(key, { key, grounded: isGrounded, symmetric, rows: [] })
+          groups.get(key).rows.push(r)
+        }
+        const canonicalClaims = [...groups.values()].map(g => {
+          const rep = g.rows[0]
+          const repOrig = rep.original_claim || {}
+          const sb = rep.bindings?.subject || {}
+          const rb = rep.bindings?.relation || {}
+          const ob = rep.bindings?.object || {}
+          const papers = [...new Set(g.rows.map(x => x.document_key).filter(Boolean))].sort()
+          const evidence = g.rows.map(x => {
+            const o = x.original_claim || {}
+            const xb = x.bindings || {}
+            return {
+              document_key: x.document_key || '',
+              candidate_id: x.candidate_id || '',
+              source_page: o.source_page,
+              subject: o.subject || '',
+              object: o.object || '',
+              relation: o.relation || '',
+              claim_text: o.fcn_claim?.claim_text || o.claim_text || '',
+              quote: o.source_evidence_span || '',
+              relation_trigger: o.relation_trigger || '',
+              fcn_claim: o.fcn_claim || null,
+              paper_domain: o.paper_domain || '',
+              assembly_eligible: Boolean(x.assembly_eligible),
+              subject_mapping: xb.subject?.mapping || 'unresolved',
+              object_mapping: xb.object?.mapping || 'unresolved',
+              subject_reason: xb.subject?.reason || '',
+              object_reason: xb.object?.reason || '',
+              source_references: o.source_references || [],
+              source_definition_context: x.source_definition_context || [],
+              extraction_warnings: x.extraction_warnings || [],
+              extraction_review_status: x.extraction_review_status,
+              mapping_consistency_warnings: x.mapping_consistency_warnings || [],
+            }
+          })
+          return {
+            canonical_id: `claim-${g.key}`,
+            grounded: g.grounded,
+            assembly_eligible: g.rows.some(x => Boolean(x.assembly_eligible)),
+            symmetric: g.symmetric,
+            subject_iri: sb.iri || '',
+            subject_label: sb.label || repOrig.subject || '',
+            subject_mapping: sb.mapping || 'unresolved',
+            object_iri: ob.iri || '',
+            object_label: ob.label || repOrig.object || '',
+            object_mapping: ob.mapping || 'unresolved',
+            relation_iri: rb.iri || repOrig.proposed_relation_iri || '',
+            relation_label: rb.label || repOrig.relation || '',
+            predicate_alias: repOrig.predicate_alias || '',
+            representative_claim: repOrig,
+            bindings: rep.bindings || {},
+            paper_count: papers.length,
+            papers,
+            mention_count: g.rows.length,
+            evidence_stance: papers.length > 1 ? 'corroborated' : 'single_paper',
+            stance_note: papers.length > 1 ? `Supported by ${papers.length} papers` : '',
+            evidence,
+          }
+        }).sort((a, b) => (b.paper_count - a.paper_count) || (b.mention_count - a.mention_count))
+        const uniqueEntityKeys = new Set()
+        let totalEntities = 0
+        for (const r of rows) {
+          const orig = r.original_claim || {}
+          for (const role of ['subject', 'object']) {
+            totalEntities += 1
+            const b = r.bindings?.[role] || {}
+            const bIri = String(b.canonical_iri || b.iri || '').trim()
+            if (bIri && ['exact', 'broader'].includes(b.mapping)) {
+              uniqueEntityKeys.add(`iri:${bIri}`)
+            } else {
+              const surface = String(orig[role] || b.label || '').trim().toLowerCase()
+              uniqueEntityKeys.add(`surface:${surface}`)
+            }
+          }
+        }
+        result = {
+          canonical_claims: canonicalClaims.slice(offset, offset + limit),
+          assertions: [],
+          grouped: true,
+          canonical_summary: {
+            total_assertions: rows.length,
+            canonical_claims: canonicalClaims.length,
+            unique_entities: uniqueEntityKeys.size,
+            total_entities: totalEntities,
+            deduplicated_mentions: Math.max(0, rows.length - canonicalClaims.length),
+            multi_paper_claims: canonicalClaims.filter(c => c.paper_count > 1).length,
+            mixed_or_opposing_claims: 0,
+            grounded_canonical_claims: canonicalClaims.filter(c => c.grounded).length,
+          },
+          total: canonicalClaims.length,
+          raw_total: rows.length,
+          offset,
+          limit,
+          stale,
+          counts: classificationCounts(rows, terms),
+          unprocessed_documents: [],
+        }
+      } else {
+        result = {
+          assertions: rows.slice(offset, offset + limit),
+          counts: classificationCounts(rows, terms),
+          total: rows.length,
+          offset,
+          limit,
+          stale,
+          unprocessed_documents: [],
+        }
       }
     } else if (pathname === '/ontology/entities') {
       const [entitiesRaw, assertionsRaw, catalogRaw] = await Promise.all([
@@ -632,7 +785,15 @@ export function createStaticHandler(fetchJson) {
           ? (entity.occurrences || []).filter(o => o.document_key === doc)
           : (entity.occurrences || [])
         if (!occurrences.length) continue
-        if (needle && !JSON.stringify([entity.label, entity.iri, occurrences]).toLowerCase().includes(needle)) continue
+        const searchBlob = [
+          entity.label,
+          entity.iri,
+          entity.skos_pref_label,
+          entity.skos_alt_labels,
+          entity.skos_hidden_labels,
+          occurrences,
+        ]
+        if (needle && !JSON.stringify(searchBlob).toLowerCase().includes(needle)) continue
 
         statusCounts[entity.status] = (statusCounts[entity.status] || 0) + 1
         const reviewFlagged = entity.alignment_category === 'review'
@@ -661,7 +822,12 @@ export function createStaticHandler(fetchJson) {
         const selectedBucket = (status === 'classification' || status === 'review') ? category : entity.status
         if (status === 'classified' && !classified) continue
         if (!['all', 'classified'].includes(status) && selectedBucket !== status) continue
-        found.push({ ...entity, occurrences, occurrence_count: occurrences.length })
+        found.push({
+          ...entity,
+          occurrences,
+          occurrence_count: occurrences.length,
+          document_count: new Set(occurrences.map(o => o.document_key).filter(Boolean)).size,
+        })
       }
 
       const page = found.slice(offset, offset + limit).map(entity => {

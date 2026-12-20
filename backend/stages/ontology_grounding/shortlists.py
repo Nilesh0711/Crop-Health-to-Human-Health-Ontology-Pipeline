@@ -10,6 +10,7 @@ import sqlite3
 from backend.domain.abbreviations import alias_pattern, resolved_aliases
 from backend.domain.treatment_labels import LABEL_CUE, CODE
 from backend.shared.storage import stable_hash
+from backend.shared.text import stem_words as _stem_words
 from backend.ontology.property_types import effective_property_restrictions
 
 
@@ -88,11 +89,6 @@ def treatment_candidates(reference, claim, role, glossary, *, inventory=None):
         ]
     ranked = [(score, iri) for iri, names in peco_entries if (score := _score(query, names))]
     return [iri for _, iri in sorted(ranked, key=lambda item: (-item[0], item[1]))[:4]], record
-
-
-def _stem_words(text):
-    return {re.sub(r'(ingly|ing|ed|ion|e)$', '', word) if len(word) > 4 else word
-            for word in _words(text)}
 
 
 @lru_cache(maxsize=8)

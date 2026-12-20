@@ -379,7 +379,8 @@ def iter_pdf_context_packets(pdf_path: Path, max_pages: int = 0,
     current_section: dict[str, Any] | None = None
     content_started = False
     seen_sentences: set[str] = set()
-    inspection = inspection if inspection is not None else inspect_pdf(reader, max_pages)
+    inspection = inspection if inspection is not None else inspect_pdf(reader, max_pages, pdf_path=pdf_path)
+    use_pypdf_headings = inspection.get('parsing_policy') != 'docling-v1'
     page_texts: list[tuple[int, str]] = []
     for page_index in range(pages):
         region = inspection['regions'][page_index]
@@ -391,7 +392,7 @@ def iter_pdf_context_packets(pdf_path: Path, max_pages: int = 0,
         if not text.strip():
             continue
         page_texts.append((page_index + 1, text))
-        layout_headings = layout_heading_candidates(reader.pages[page_index], text)
+        layout_headings = layout_heading_candidates(reader.pages[page_index], text) if use_pypdf_headings else set()
         cleaned_lines = [line.strip() for line in text.splitlines() if not RUNNING_HEADER_RE.match(line)]
         for paragraph in re.split(r"\n\s*\n", "\n".join(cleaned_lines)):
             lines = [SPACE_RE.sub(" ", line).strip() for line in paragraph.splitlines() if line.strip()]

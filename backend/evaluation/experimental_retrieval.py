@@ -24,10 +24,13 @@ _STOPWORDS = frozenset({
 })
 
 _SCOPED_NON_TAXON_SOURCES = frozenset({
-    'to.owl', 'po.owl', 'co_330.owl', 'peco.owl', 'pato.owl', 'cdno.owl',
-    'ecto.owl', 'envo.owl', 'uo.owl', 'bfo_2020.owl', 'ro.owl', 'go.owl',
-    'foodon.owl', 'hp.owl', 'mondo.owl', 'cmo.owl', 'oba.owl',
-    'chebi.owl.gz', 'imports/to/imports/ncbitaxon_import.owl',
+    'to.owl', 'po.owl', 'co_320.owl', 'co_321.owl', 'co_324.owl', 'co_327.owl',
+    'co_330.owl', 'co_334.owl', 'co_338.owl', 'co_341.owl', 'co_357.owl',
+    'peco.owl', 'pato.owl', 'cdno.owl', 'ecto.owl', 'envo.owl', 'uo.owl',
+    'bfo_2020.owl', 'ro.owl', 'go.owl', 'foodon.owl', 'hp.owl', 'mondo.owl',
+    'cmo.owl', 'oba.owl', 'chebi.owl.gz', 'ons.owl', 'agro.owl',
+    'transformon.owl', 'agrovoc.nt', 'indian_food_agro_ext.ttl',
+    'imports/to/imports/ncbitaxon_import.owl',
     'imports/peco/imports/ncbitaxon_import.owl',
 })
 _NCBITAXON_ROOTS = frozenset({

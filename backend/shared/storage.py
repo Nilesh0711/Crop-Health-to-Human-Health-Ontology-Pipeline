@@ -33,7 +33,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     # Close the Windows read handle before parsing large checkpoint snapshots.
     content = path.read_text(encoding='utf-8')
-    for line_number, line in enumerate(content.splitlines(), start=1):
+    for line_number, line in enumerate(content.split("\n"), start=1):
         line = line.strip()
         if not line:
             continue

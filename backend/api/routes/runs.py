@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 from fastapi import APIRouter
-from backend.api.contracts import GroundingOptions, RunOptions, SourceReviewOptions
+from backend.api.contracts import BatchRunOptions, GroundingOptions, RunOptions, SourceReviewOptions
 import threading
+import time
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from fastapi import HTTPException
-from backend.shared.storage import read_jsonl
+from backend.shared.storage import read_jsonl, utc_now
 from backend.shared.activity import display_error
 from backend.shared.jobs import ACTIVE_STATUSES, read_job
 from backend.shared.cancellation import CancellationToken
@@ -26,6 +27,9 @@ class RunsRoutes:
 
     def start_run(self, pdf_id: str, options: RunOptions) -> dict[str, Any]:
         return self.workspace._start_document_run(pdf_id, options)
+
+    def start_run_full(self, pdf_id: str, options: RunOptions) -> dict[str, Any]:
+        return self.workspace._start_document_run(pdf_id, options, full=True)
 
     def resume_run(self, pdf_id: str, options: RunOptions) -> dict[str, Any]:
         return self.workspace._start_document_run(pdf_id, options, resume=True)
@@ -60,8 +64,10 @@ class RunsRoutes:
             restored_options = RunOptions(**options)
             options = restored_options.model_dump()
             with self.workspace._lock:
-                active = any(job.get('pdf_id') == pdf_id and job.get('status') in ACTIVE_STATUSES
-                             for job in self.workspace._jobs.values())
+                active = self.workspace._batch_active() or any(
+                    job.get('pdf_id') == pdf_id and job.get('status') in ACTIVE_STATUSES
+                    for job in self.workspace._jobs.values()
+                )
             if active:
                 reason = 'This paper already has an active run.'
             else:
@@ -103,14 +109,29 @@ class RunsRoutes:
                 'neighbor_max_pairs': metadata.get('neighbor_max_pairs', metadata.get('pathway_max_paths',defaults.neighbor_max_pairs)),
                 'extraction_target_words': metadata.get('extraction_target_words') or defaults.extraction_target_words,
                 'extraction_generation_budget': metadata.get('extraction_generation_budget') or defaults.extraction_min_output_budget}
-        for key in ('max_pages', 'claims_per_packet'):
+        for key in ('max_pages', 'claims_per_packet', 'paper_domain'):
             if metadata.get(key) is not None:
                 restored[key] = metadata[key]
         return restored
 
-    def _start_document_run(self, pdf_id: str, options: RunOptions, resume: bool = False, *, redo_external=False) -> dict[str, Any]:
+    def _check_models_ready(self) -> None:
+        try:
+            settings = self.workspace.Settings()
+            available_models = set(self.workspace.OpenCodeClient(settings).health_check().get("models", []))
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"OpenCode is unavailable: {exc}") from exc
+        missing = [f'{task}: {model}' for task, model in active_task_models(settings).items()
+                   if model.split('#', 1)[0] not in available_models]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Required OpenCode model is unavailable: {', '.join(missing)}")
+
+    def _start_document_run(self, pdf_id: str, options: RunOptions, resume: bool = False, *, redo_external=False,
+                            full: bool = False, allow_batch: bool = False, spawn_thread: bool = True,
+                            skip_health_check: bool = False) -> dict[str, Any]:
         if redo_external:
             raise HTTPException(status_code=409, detail=PAUSED_MESSAGE)
+        if full and not MANUAL_GROUNDING_ENABLED:
+            raise HTTPException(status_code=409, detail='Manual ontology grounding is paused.')
         pdf = self.workspace._pdf_path(pdf_id)
         if resume:
             try:
@@ -125,18 +146,12 @@ class RunsRoutes:
                     raise ValueError('Complete extraction before redoing external validation')
             except (ValueError, OSError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        try:
-            settings = self.workspace.Settings()
-            available_models = set(self.workspace.OpenCodeClient(settings).health_check().get("models", []))
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"OpenCode is unavailable: {exc}") from exc
-        missing = [f'{task}: {model}' for task, model in active_task_models(settings).items()
-                   if model.split('#', 1)[0] not in available_models]
-        if missing:
-            raise HTTPException(status_code=400, detail=f"Required OpenCode model is unavailable: {', '.join(missing)}")
+        if not skip_health_check:
+            self._check_models_ready()
         with self.workspace._lock:
             if (getattr(self.workspace, '_grounding_tester_tokens', {})
                     or getattr(self.workspace, '_single_stage_tokens', {})
+                    or (not allow_batch and self.workspace._batch_active())
                     or any(job["status"] in ACTIVE_STATUSES for job in self.workspace._jobs.values())):
                 raise HTTPException(status_code=409, detail="A pipeline is already running. Wait for it to finish.")
             job_id = uuid.uuid4().hex
@@ -148,6 +163,7 @@ class RunsRoutes:
                 assessment_id = ((self.workspace._read_json(output_dir / 'run_state.json', {}) or {}).get('external_assessment_id')
                                  or (self.workspace.read_metadata(output_dir) or {}).get('external_assessment_id'))
             job = {"id": job_id, "pdf_id": pdf_id, "pdf_path": str(pdf), "status": "queued", "resume": resume,
+                   **({'action': 'run_full'} if full else {}),
                    'redo_external_validation': redo_external, 'external_assessment_id': assessment_id,
                    "logs": read_jsonl(self.workspace._output_dir(pdf) / 'run_log.jsonl') if resume else [],
                    "options": options.model_dump(), "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -174,7 +190,8 @@ class RunsRoutes:
                 self.workspace.refresh_saved_views(pdf, output_dir)
             except Exception:
                 pass
-        threading.Thread(target=self.workspace._worker, args=(job_id, options), daemon=True, name=f"pdf-run-{pdf_id}").start()
+        if spawn_thread:
+            threading.Thread(target=self.workspace._worker, args=(job_id, options), daemon=True, name=f"pdf-run-{pdf_id}").start()
         return self.workspace._job_snapshot(job)
 
     def review_source(self, pdf_id: str, candidate_id: str, options: SourceReviewOptions) -> dict[str, Any]:
@@ -191,6 +208,7 @@ class RunsRoutes:
         with self.workspace._lock:
             if (getattr(self.workspace, '_grounding_tester_tokens', {})
                     or getattr(self.workspace, '_single_stage_tokens', {})
+                    or self.workspace._batch_active()
                     or any(job['status'] in ACTIVE_STATUSES for job in self.workspace._jobs.values())):
                 raise HTTPException(status_code=409, detail='Wait for the current pipeline or claim action to finish')
             candidate = next((c for c in read_jsonl(output / 'candidates.jsonl') if c['candidate_id'] == candidate_id), None)
@@ -229,13 +247,15 @@ class RunsRoutes:
                 raise HTTPException(status_code=404, detail="Job not found")
             return self.workspace._job_snapshot(job)
 
-    def start_grounding(self, pdf_id: str, options: GroundingOptions | None = None):
+    def _start_grounding_job(self, pdf_id: str, options: GroundingOptions | None = None,
+                             *, allow_batch: bool = False, spawn_thread: bool = True) -> dict[str, Any]:
         if not MANUAL_GROUNDING_ENABLED:
             raise HTTPException(status_code=409, detail='Manual ontology grounding is paused.')
         pdf = self.workspace._pdf_path(pdf_id)
         with self.workspace._lock:
             if (getattr(self.workspace, '_grounding_tester_tokens', {})
                     or getattr(self.workspace, '_single_stage_tokens', {})
+                    or (not allow_batch and self.workspace._batch_active())
                     or any(job['status'] in ACTIVE_STATUSES for job in self.workspace._jobs.values())):
                 raise HTTPException(status_code=409, detail='Wait for the current pipeline to finish')
             output = self.workspace._output_dir(pdf)
@@ -252,17 +272,260 @@ class RunsRoutes:
             self.workspace._jobs[job_id] = job
             self.workspace._output_dir(pdf).mkdir(parents=True, exist_ok=True)
             self.workspace._persist_job(job_id)
-        threading.Thread(target=self.workspace._worker, args=(job_id, options), daemon=True, name='manual-ontology-grounding').start()
+        if spawn_thread:
+            threading.Thread(target=self.workspace._worker, args=(job_id, options), daemon=True, name='manual-ontology-grounding').start()
         return self.workspace._job_snapshot(job)
+
+    def start_grounding(self, pdf_id: str, options: GroundingOptions | None = None):
+        return self._start_grounding_job(pdf_id, options)
 
     # Retain the historical route for existing clients; it performs grounding only.
     start_pathway_assembly = start_grounding
+
+    def batch_status(self) -> dict[str, Any]:
+        return {'active': self.workspace._batch_active(), 'batch': self.workspace._batch_snapshot()}
+
+    def start_batch_run(self, options: BatchRunOptions) -> dict[str, Any]:
+        if not MANUAL_GROUNDING_ENABLED:
+            raise HTTPException(status_code=409, detail='Manual ontology grounding is paused.')
+        unique_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for pid in options.pdf_ids:
+            if pid not in seen_ids:
+                seen_ids.add(pid)
+                unique_ids.append(pid)
+        pdfs = [(pid, self.workspace._pdf_path(pid)) for pid in unique_ids]
+        self._check_models_ready()
+        run_opts = RunOptions(**{k: getattr(options, k) for k in RunOptions.model_fields})
+        batch_id = uuid.uuid4().hex
+        now = utc_now()
+        items = [
+            {
+                'pdf_id': pid,
+                'name': pdf.name,
+                'title': pdf.stem,
+                'status': 'queued',
+                'attempts': 0,
+                'max_attempts': 1 + options.max_retries,
+                'job_id': None,
+                'error': None,
+            }
+            for pid, pdf in pdfs
+        ]
+        with self.workspace._lock:
+            if (getattr(self.workspace, '_grounding_tester_tokens', {})
+                    or getattr(self.workspace, '_single_stage_tokens', {})
+                    or self.workspace._batch_active()
+                    or any(job['status'] in ACTIVE_STATUSES for job in self.workspace._jobs.values())):
+                raise HTTPException(status_code=409, detail='A pipeline is already running. Wait for it to finish.')
+            self.workspace._batch = {
+                'id': batch_id,
+                'status': 'running',
+                'mode': options.mode,
+                'started_at': now,
+                'updated_at': now,
+                'finished_at': None,
+                'max_retries': options.max_retries,
+                'current_index': 0,
+                'current_pdf_id': pdfs[0][0],
+                'current_job_id': None,
+                'stop_requested': False,
+                'items': items,
+            }
+        threading.Thread(
+            target=self._batch_worker,
+            args=(batch_id, run_opts, options.max_retries, options.mode),
+            daemon=True,
+            name=f'pdf-batch-{batch_id[:8]}',
+        ).start()
+        return self.workspace._batch_snapshot()
+
+    def _batch_stop_requested(self, batch_id: str) -> bool:
+        with self.workspace._lock:
+            batch = self.workspace._batch
+            return bool(not batch or batch.get('id') != batch_id or batch.get('stop_requested'))
+
+    def _batch_worker(self, batch_id: str, base_options: RunOptions, max_retries: int, mode: str = 'full') -> None:
+        stopped = False
+        try:
+            with self.workspace._lock:
+                total = len((self.workspace._batch or {}).get('items', []))
+            for idx in range(total):
+                if self._batch_stop_requested(batch_id):
+                    stopped = True
+                    break
+                with self.workspace._lock:
+                    item = self.workspace._batch['items'][idx]
+                    pid = item['pdf_id']
+                pdf = self.workspace._pdf_path(pid)
+                output = self.workspace._output_dir(pdf)
+                if mode == 'ground_only':
+                    try:
+                        saved_grounding_claims(output)
+                    except ValueError as exc:
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx].update(
+                                status='skipped',
+                                error=str(exc),
+                            )
+                            self.workspace._batch['updated_at'] = utc_now()
+                        continue
+                max_attempts = 1 + max_retries
+                for attempt in range(1, max_attempts + 1):
+                    if self._batch_stop_requested(batch_id):
+                        stopped = True
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx]['status'] = 'stopped'
+                        break
+                    job_id = None
+                    try:
+                        ground_only = mode == 'ground_only'
+                        use_resume = False
+                        if not ground_only and attempt > 1:
+                            summary = self.workspace._read_json(output / 'summary.json', {}) or {}
+                            ext_cov = summary.get('extraction_coverage') if isinstance(summary, dict) else {}
+                            domain_matches = (base_options.paper_domain == 'auto'
+                                              or summary.get('paper_domain') == base_options.paper_domain)
+                            if isinstance(ext_cov, dict) and ext_cov.get('complete') is True and domain_matches:
+                                try:
+                                    saved_grounding_claims(output)
+                                    ground_only = True
+                                except ValueError:
+                                    ground_only = False
+                            if not ground_only:
+                                try:
+                                    self.workspace.resume_metadata(
+                                        output,
+                                        pdf,
+                                        replace(self.workspace.Settings(), thinking=base_options.thinking.model_dump()),
+                                        base_options.max_pages,
+                                        base_options.claims_per_packet,
+                                        extraction_mode=base_options.extraction_mode,
+                                        target_words=base_options.extraction_target_words,
+                                    )
+                                    use_resume = True
+                                except (ValueError, OSError):
+                                    use_resume = False
+                        if ground_only:
+                            worker_opts = GroundingOptions(thinking=base_options.thinking)
+                            job_snap = self._start_grounding_job(pid, worker_opts, allow_batch=True, spawn_thread=False)
+                        else:
+                            worker_opts = base_options
+                            job_snap = self.workspace._start_document_run(
+                                pid,
+                                base_options,
+                                resume=use_resume,
+                                full=True,
+                                allow_batch=True,
+                                spawn_thread=False,
+                                skip_health_check=True,
+                            )
+                        job_id = job_snap['id']
+                        with self.workspace._lock:
+                            batch = self.workspace._batch
+                            if batch and batch.get('id') == batch_id:
+                                batch['current_index'] = idx
+                                batch['current_pdf_id'] = pid
+                                batch['current_job_id'] = job_id
+                                batch['updated_at'] = utc_now()
+                                batch['items'][idx].update(
+                                    status='running',
+                                    attempts=attempt,
+                                    job_id=job_id,
+                                    error=None,
+                                )
+                        self.workspace._worker(job_id, worker_opts)
+                        with self.workspace._lock:
+                            job_rec = self.workspace._jobs.get(job_id, {})
+                            final_status = job_rec.get('status')
+                            final_error = job_rec.get('error')
+                    except Exception as exc:
+                        final_status = 'failed'
+                        final_error = getattr(exc, 'detail', None) or str(exc)
+
+                    if final_status == 'completed':
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx].update(status='completed', error=None)
+                            self.workspace._batch['updated_at'] = utc_now()
+                        break
+                    if final_status == 'stopped' or self._batch_stop_requested(batch_id):
+                        stopped = True
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx]['status'] = 'stopped'
+                            self.workspace._batch['updated_at'] = utc_now()
+                        break
+
+                    # Failed attempt: retry this PDF before moving on.
+                    with self.workspace._lock:
+                        self.workspace._batch['items'][idx]['error'] = final_error
+                        self.workspace._batch['updated_at'] = utc_now()
+                    if attempt < max_attempts:
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx]['status'] = 'retrying'
+                        if job_id and job_id in self.workspace._jobs:
+                            self.workspace._emit(
+                                job_id,
+                                'warning',
+                                f'Attempt {attempt}/{max_attempts} failed for {pdf.name}; restarting this PDF ({final_error}).',
+                            )
+                        delay = float(getattr(self.workspace, '_BATCH_RETRY_DELAY_SECONDS', 5.0) or 0.0)
+                        deadline = time.monotonic() + max(0.0, delay)
+                        while time.monotonic() < deadline:
+                            if self._batch_stop_requested(batch_id):
+                                stopped = True
+                                break
+                            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+                        if stopped:
+                            with self.workspace._lock:
+                                self.workspace._batch['items'][idx]['status'] = 'stopped'
+                            break
+                    else:
+                        with self.workspace._lock:
+                            self.workspace._batch['items'][idx]['status'] = 'failed'
+                            self.workspace._batch['updated_at'] = utc_now()
+                if stopped:
+                    break
+        finally:
+            now = utc_now()
+            with self.workspace._lock:
+                batch = self.workspace._batch
+                if batch and batch.get('id') == batch_id:
+                    was_stopped = stopped or bool(batch.get('stop_requested'))
+                    if was_stopped:
+                        for entry in batch.get('items', []):
+                            if entry.get('status') in {'queued', 'retrying'}:
+                                entry['status'] = 'stopped'
+                    batch['current_pdf_id'] = None
+                    batch['current_job_id'] = None
+                    batch['status'] = 'stopped' if was_stopped else 'completed'
+                    batch['finished_at'] = now
+                    batch['updated_at'] = now
+
+    def stop_batch(self) -> dict[str, Any]:
+        with self.workspace._lock:
+            batch = self.workspace._batch
+            if not batch or batch.get('status') not in ACTIVE_STATUSES:
+                return self.workspace._batch_snapshot() or {'status': 'idle', 'items': []}
+            batch['stop_requested'] = True
+            batch['status'] = 'stopping'
+            batch['updated_at'] = utc_now()
+            current_job_id = batch.get('current_job_id')
+        if current_job_id:
+            try:
+                self.stop_job(current_job_id)
+            except HTTPException:
+                pass
+        return self.workspace._batch_snapshot() or {'status': 'stopped', 'items': []}
 
 
 def create_router(workspace):
     views = RunsRoutes(workspace)
     router = APIRouter()
     router.add_api_route('/api/pdfs/{pdf_id}/run', views.start_run, methods=['POST'], status_code=202)
+    router.add_api_route('/api/pdfs/{pdf_id}/run-full', views.start_run_full, methods=['POST'], status_code=202)
+    router.add_api_route('/api/runs/batch', views.start_batch_run, methods=['POST'], status_code=202)
+    router.add_api_route('/api/runs/batch', views.batch_status, methods=['GET'])
+    router.add_api_route('/api/runs/batch/stop', views.stop_batch, methods=['POST'], status_code=202)
     router.add_api_route('/api/pdfs/{pdf_id}/resume', views.resume_run, methods=['POST'], status_code=202)
     router.add_api_route('/api/pdfs/{pdf_id}/redo-external-validation', views.redo_external_validation, methods=['POST'], status_code=202)
     router.add_api_route('/api/pdfs/{pdf_id}/recovery', views.recovery_options, methods=['GET'])

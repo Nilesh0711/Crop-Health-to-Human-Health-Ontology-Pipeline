@@ -26,13 +26,17 @@ test('ontology browser offers hierarchy categories without a graph or dashboard 
     assert.doesNotMatch(html, /Data properties/)
     assert.match(html, /Name, synonym or identifier/)
     assert.match(html, /Entity registry/)
-    assert.match(html, /Relation registry/)
-    assert.match(html, /Mapping review/)
-    assert.match(html, /Reasoning/)
-    assert.match(html, /Appendix/)
+    assert.doesNotMatch(html, /Relation registry/)
+    assert.match(html, /All claims/)
+    assert.doesNotMatch(html, />Reasoning</)
+    assert.doesNotMatch(html, />Appendix</)
     assert.doesNotMatch(html, />Tester</)
     assert.match(html, /Reference Ontologies/)
-    assert.match(html, /Established reference ontologies \(22\)/)
+    assert.match(html, /Established reference ontologies \(16\)/)
+    assert.match(html, /Indian Soil &amp; Crop Agronomy/)
+    assert.match(html, /Food Composition &amp; Processing/)
+    assert.match(html, /Indian Diet &amp; Human Health/)
+    assert.match(html, /Chemistry &amp; Core Relations/)
     assert.doesNotMatch(html, /Linked assertions and source evidence|Browse reference properties|Show extraction properties/)
     assert.doesNotMatch(html, /Ontology browser|Source fidelity and external validation are paused/)
     assert.doesNotMatch(html, /<canvas|cytoscape|network-metrics|overview-card|Show graph/)
@@ -50,7 +54,51 @@ test('published viewer hides execution and settings but preserves saved results'
       pdfs: [{ id: 'paper', title: 'Published paper', status: 'completed' }],
       health: { capabilities: { execute: false, read_only: true } }, onRefresh() {},
     }))
-    assert.doesNotMatch(html, /Run pipeline|New extraction and grounding|Ground saved claims|Extraction and model settings|type="file"/)
-    assert.match(html, /<details class="run-claims"><summary>Claims<\/summary>/)
+    assert.doesNotMatch(html, /Run pipeline|New extraction and grounding|Ground saved claims|Extraction and model settings|type="file"|\.run-claims/)
+    assert.match(html, /Published paper/)
+  } finally { await server.close() }
+})
+
+test('EntityCardDetails and progressive-disclosure MappingReview/Entities render cleanly without SKOS or Aliases preview', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, entries: [] }, appType: 'custom' })
+  try {
+    const { default: EntityCardDetails } = await server.ssrLoadModule('/src/ontology/EntityCardDetails.jsx')
+    const { default: Entities } = await server.ssrLoadModule('/src/ontology/Entities.jsx')
+    const { default: MappingReview } = await server.ssrLoadModule('/src/ontology/MappingReview.jsx')
+
+    const cardHtml = renderToStaticMarkup(React.createElement(EntityCardDetails, {
+      title: 'subject details',
+      prefLabel: 'potato',
+      altLabels: ['aloo', 'batata', 'Solanum tuberosum'],
+      hiddenLabels: ['White potatoes', 'aaloo'],
+      entityCard: {
+        canonical_name: 'potato',
+        entity_kind: 'food',
+        category: [['root vegetable'], []],
+        alt_names: [['aloo'], ['batata']],
+        scientific_name: [['Solanum tuberosum'], []],
+        varieties: [[], []],
+        description: [[], []],
+      },
+    }))
+    assert.match(cardHtml, /Preferred label/)
+    assert.match(cardHtml, /Synonyms/)
+    assert.match(cardHtml, /Paper mentions/)
+    assert.match(cardHtml, /Entity profile/)
+    assert.doesNotMatch(cardHtml, /SKOS|Stage 2|prefLabel|altLabels|hiddenLabels/)
+    assert.match(cardHtml, /Generated \(knowledge\)/)
+    assert.match(cardHtml, /Extracted \(from paper\)/)
+    assert.match(cardHtml, /Solanum tuberosum/)
+
+    const entitiesHtml = renderToStaticMarkup(React.createElement(Entities, { revision: 0, onTerm() {} }))
+    assert.match(entitiesHtml, /Search name, alias, mention or identifier/)
+    assert.doesNotMatch(entitiesHtml, /SKOS|Stage 2|Aliases:/)
+
+    const reviewHtml = renderToStaticMarkup(React.createElement(MappingReview, {
+      revision: 0, onRefresh() {}, pdfs: [], onTerm() {}, canReview: false,
+    }))
+    assert.match(reviewHtml, /All claims/)
+    assert.match(reviewHtml, /aria-label="Claim view"/)
   } finally { await server.close() }
 })

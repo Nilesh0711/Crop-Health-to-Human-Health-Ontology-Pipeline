@@ -20,7 +20,29 @@ from typing import Any
 
 from backend.shared.storage import stable_hash
 
-MERGING_POLICY = 'qualified-two-arrow-merge-v1'
+MERGING_POLICY = 'qualified-two-arrow-merge-v2'
+
+_SUBSTANCE_BRIDGE_PREFIXES = frozenset({'ENVO', 'TO', 'CDNO', 'CHEBI'})
+_GENERIC_SUBSTANCE_LABELS = frozenset({
+    'nutrient', 'nutrients', 'micronutrient', 'micronutrients', 'mineral', 'minerals',
+    'chemical', 'chemical entity', 'molecular entity', 'organic molecular entity',
+    'organic acid', 'acid', 'sugar', 'ion', 'cation', 'anion', 'salt', 'compound',
+    'chemical food component', 'dietary component', 'food component',
+    'quality', 'trait', 'characteristic', 'property', 'composition',
+    'soil', 'water', 'plant', 'potato', 'tuber', 'root', 'shoot', 'leaf', 'stem',
+    'crop', 'food', 'vegetable', 'ash', 'moisture',
+})
+_ENVO_SUBSTANCE_RE = re.compile(
+    r'^(?:concentration|amount|level|content)\s+of\s+(.+?)\s+in\s+(?:soil|water|sediment|air)\b',
+    re.I,
+)
+_TO_TRAIT_RE = re.compile(r'^(.+?)\s+(?:content|concentration|amount|level)$', re.I)
+_SUBSTANCE_SCOPE_PREFIX_RE = re.compile(
+    r'^(?:subterranean\s+shoot\s+axis|shoot\s+axis|shoot\s+system|whole\s+plant|plant|potato|tuber|root|shoot|leaf|seed|grain|fruit|total)\s+',
+    re.I,
+)
+_SUBSTANCE_SUFFIX_RE = re.compile(r'(?:\s*\([^)]*\)|\s+(?:molecular entity|chemical entity|cation|anion|ion|atom|residue|group))+$', re.I)
+_SUBSTANCE_SOURCES = frozenset({'chebi.owl.gz', 'cdno.owl'})
 
 TRIVIAL_UPPER_IRIS = frozenset({
     'http://purl.obolibrary.org/obo/BFO_0000001',
@@ -76,7 +98,119 @@ _FOOD_BRIDGE_PREFIXES = ('FOODON:', 'CDNO:')
 _FOOD_BRIDGE_CURIES = frozenset({'CHEBI:26020', 'CHEBI:24838', 'CHEBI:17401', 'CHEBI:28659'})
 _RO_HAS_INPUT = 'http://purl.obolibrary.org/obo/RO_0002233'
 _RO_INPUT_OF = 'http://purl.obolibrary.org/obo/RO_0002352'
-_CONTEXT_FIELDS = ('crop_or_species', 'population', 'condition', 'comparator')
+_CONTEXT_FIELDS = (
+    'crop_or_species',
+    'cultivar_or_variety',
+    'population',
+    'condition',
+    'comparator',
+    'geographic_context',
+    'temporal_context',
+)
+
+
+def _extract_context_qualifiers(orig: dict) -> dict:
+    """Merge legacy qualifiers with the 11-field fcn_claim context fields."""
+    merged: dict[str, Any] = {}
+    for k, v in (orig.get('qualifiers') or {}).items():
+        if v not in (None, '', 'None'):
+            merged[k] = v
+    fcn = orig.get('fcn_claim') or {}
+    if isinstance(fcn, dict):
+        field_map = (
+            ('cultivar_or_variety', 'cultivar_or_variety'),
+            ('community_context', 'population'),
+            ('claim_condition', 'condition'),
+            ('geographic_context', 'geographic_context'),
+            ('temporal_context', 'temporal_context'),
+            ('quantitative_value', 'quantitative_value'),
+        )
+        for src_key, dst_key in field_map:
+            val = str(fcn.get(src_key) or '').strip()
+            if val and val.casefold() != 'none' and not str(merged.get(dst_key) or '').strip():
+                merged[dst_key] = val
+    return merged
+
+
+def _normalize_substance_phrase(phrase: str) -> str:
+    text = ' '.join(str(phrase or '').replace('–', '-').replace('—', '-').split()).strip().casefold()
+    if not text:
+        return ''
+    text = _SUBSTANCE_SUFFIX_RE.sub('', text).strip()
+    text = text.replace('fibre', 'fiber')
+    return ' '.join(text.split())
+
+
+def _extract_substance(
+    iri: str,
+    label: str,
+    binding: dict,
+    *,
+    inventory=None,
+    local_vocab: set[str] | None = None,
+    cache: dict[tuple[str, str], str | None] | None = None,
+) -> str | None:
+    """Resolve an ontology-verified underlying substance for ENVO/TO/CDNO/ChEBI nodes."""
+    if not iri or iri in TRIVIAL_UPPER_IRIS:
+        return None
+    curie = _curie(iri)
+    prefix = curie.split(':', 1)[0]
+    if prefix not in _SUBSTANCE_BRIDGE_PREFIXES:
+        return None
+
+    cache_key = (iri, (label or '').casefold())
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    raw_label = ' '.join(str(label or '').split()).strip()
+    candidates: list[str] = []
+
+    if prefix == 'CHEBI':
+        candidates.append(_normalize_substance_phrase(raw_label))
+    elif prefix == 'CDNO':
+        stripped = re.sub(r'^dietary\s+', '', raw_label, flags=re.I).strip()
+        candidates.append(_normalize_substance_phrase(stripped))
+    elif prefix == 'ENVO':
+        m = _ENVO_SUBSTANCE_RE.match(raw_label)
+        if m:
+            candidates.append(_normalize_substance_phrase(m.group(1)))
+    elif prefix == 'TO':
+        m = _TO_TRAIT_RE.match(raw_label)
+        if m:
+            body = m.group(1).strip()
+            while True:
+                updated = _SUBSTANCE_SCOPE_PREFIX_RE.sub('', body).strip()
+                if updated == body:
+                    break
+                body = updated
+            candidates.append(_normalize_substance_phrase(body))
+        # Also inspect ontology definition for explicit (CHEBI:...) mentions when inventory is available
+        defn = ((binding.get('retrieved_term') or {}).get('definition') or '')
+        if not defn and inventory is not None and hasattr(inventory, 'get_term'):
+            inv_term = inventory.get_term(iri)
+            defn = (inv_term or {}).get('definition') or ''
+        if defn and inventory is not None and hasattr(inventory, 'get_term'):
+            for chebi_curie in re.findall(r'CHEBI:(\d+)', defn):
+                c_term = inventory.get_term(f'http://purl.obolibrary.org/obo/CHEBI_{chebi_curie}')
+                if c_term and c_term.get('label'):
+                    candidates.append(_normalize_substance_phrase(c_term['label']))
+
+    resolved: str | None = None
+    for cand in dict.fromkeys(c for c in candidates if c and len(c) >= 3 and c not in _GENERIC_SUBSTANCE_LABELS):
+        if prefix == 'CHEBI' or (local_vocab and cand in local_vocab):
+            resolved = cand
+            break
+        if inventory is not None and hasattr(inventory, 'has_exact_label_match'):
+            if (
+                inventory.has_exact_label_match(cand, allowed_sources=_SUBSTANCE_SOURCES)
+                or inventory.has_exact_label_match(f'dietary {cand}', allowed_sources={'cdno.owl'})
+            ):
+                resolved = cand
+                break
+
+    if cache is not None:
+        cache[cache_key] = resolved
+    return resolved
 
 
 def _is_food_bridge_node(node: dict) -> bool:
@@ -126,13 +260,14 @@ def _infer_domain(row: dict) -> str:
     ob = bindings.get('object') or {}
     s_short = _short_id(sb.get('iri'))
     o_short = _short_id(ob.get('iri'))
-    qual = orig.get('qualifiers') or {}
+    qual = _extract_context_qualifiers(orig)
     text_blob = ' '.join(
         str(v) for v in (
             row.get('document_key') or '',
             orig.get('subject') or '',
             orig.get('object') or '',
             json.dumps(qual, ensure_ascii=False),
+            json.dumps(orig.get('fcn_claim') or {}, ensure_ascii=False),
         )
     )
     # Plant cooking (e.g. Lisciani potato microwave cooking -> TO_0001024) stays plant/crop.
@@ -175,27 +310,38 @@ def _connector_between(c1: dict, c2: dict) -> tuple[dict | None, bool]:
 
     alignment_type = None
     explanation = ''
+    bridge_substance = None
     if o_iri == s_iri and o_iri not in TRIVIAL_UPPER_IRIS:
         alignment_type = 'same_concept'
         explanation = f"Exact canonical class alignment on {o1['curie']} ({o1['label']})"
-    elif o_iri in (s2['ancestors'] - TRIVIAL_UPPER_IRIS):
-        alignment_type = 'superclass'
-        explanation = f"{o1['curie']} ({o1['label']}) is a superclass of {s2['curie']} ({s2['label']})"
     elif s_iri in (o1['ancestors'] - TRIVIAL_UPPER_IRIS):
+        # Upward-only hierarchy: o1 (child) -> s2 (parent); never jump downward parent -> child.
         alignment_type = 'subclass'
         explanation = f"{o1['curie']} ({o1['label']}) is a subclass of {s2['curie']} ({s2['label']})"
+    elif (
+        o1.get('substance')
+        and s2.get('substance')
+        and o1['substance'] == s2['substance']
+        and o1['curie'].split(':', 1)[0] != s2['curie'].split(':', 1)[0]
+    ):
+        alignment_type = 'substance_bridge'
+        bridge_substance = o1['substance']
+        explanation = (
+            f"Ontology substance bridge via '{bridge_substance}' linking "
+            f"{o1['curie']} ({o1['label']}) ↔ {s2['curie']} ({s2['label']})"
+        )
 
     if alignment_type is None:
         return None, False
 
     cross_domain = c1['domain'] != c2['domain'] and 'shared' not in {c1['domain'], c2['domain']}
-    food_bridge = _is_food_bridge_node(o1) and _is_food_bridge_node(s2)
+    food_bridge = (_is_food_bridge_node(o1) and _is_food_bridge_node(s2)) or alignment_type == 'substance_bridge'
     if cross_domain and not food_bridge:
         return None, True
 
     context_tier, diffs = _qualifier_compatibility(c1['qualifiers'], c2['qualifiers'])
     uses_broader = (o1['mapping'] == 'broader') or (s2['mapping'] == 'broader')
-    return {
+    conn = {
         'kind': 'alignment',
         'arrow': '↔',
         'alignment_type': alignment_type,
@@ -212,7 +358,10 @@ def _connector_between(c1: dict, c2: dict) -> tuple[dict | None, bool]:
         'uses_broader': uses_broader,
         'context_tier': context_tier,
         'differing_qualifiers': diffs,
-    }, False
+    }
+    if bridge_substance:
+        conn['bridge_substance'] = bridge_substance
+    return conn, False
 
 
 def _hop_record(c: dict) -> dict:
@@ -253,9 +402,25 @@ def _hub_domain_matches(item_domain: str, iri: str) -> str:
     return item_domain
 
 
-def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int = 4, max_chains: int = 80) -> dict[str, Any]:
+def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int = 4, max_chains: int = 80, inventory=None) -> dict[str, Any]:
     """Build deterministic multi-paper chains using ↓ flow and ↔ similarity connectors."""
-    eligible_claims: list[dict] = []
+    if inventory is None:
+        try:
+            from backend.ontology.inventory import open_inventory
+            inventory = open_inventory()
+        except Exception:
+            inventory = None
+
+    local_vocab: set[str] = set()
+    for term_iri, term in ((getattr(reference, 'terms', None) or {}).items()):
+        curie = _curie(term_iri)
+        pref = curie.split(':', 1)[0]
+        if pref in {'CHEBI', 'CDNO'} and term.get('label'):
+            base = _normalize_substance_phrase(re.sub(r'^dietary\s+', '', str(term['label']), flags=re.I))
+            if base and base not in _GENERIC_SUBSTANCE_LABELS:
+                local_vocab.add(base)
+
+    filtered_rows: list[dict] = []
     for row in assertions or []:
         if row.get('scope') != 'in_scope' or not row.get('assembly_eligible'):
             continue
@@ -265,8 +430,25 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
         rb = bindings.get('relation') or {}
         if not sb.get('iri') or not ob.get('iri') or not rb.get('iri'):
             continue
+        filtered_rows.append(row)
+        for ep in (sb, ob):
+            ep_curie = _curie(ep['iri'])
+            if ep_curie.split(':', 1)[0] in {'CHEBI', 'CDNO'} and ep.get('label'):
+                base = _normalize_substance_phrase(re.sub(r'^dietary\s+', '', str(ep['label']), flags=re.I))
+                if base and base not in _GENERIC_SUBSTANCE_LABELS:
+                    local_vocab.add(base)
+
+    substance_cache: dict[tuple[str, str], str | None] = {}
+    eligible_claims: list[dict] = []
+    for row in filtered_rows:
+        bindings = row.get('bindings') or {}
+        sb = bindings.get('subject') or {}
+        ob = bindings.get('object') or {}
+        rb = bindings.get('relation') or {}
         orig = row.get('original_claim') or {}
         domain = _infer_domain(row)
+        s_label = sb.get('label') or _curie(sb['iri'])
+        o_label = ob.get('label') or _curie(ob['iri'])
         eligible_claims.append({
             'candidate_id': row.get('candidate_id') or '',
             'document_key': row.get('document_key') or '',
@@ -275,24 +457,26 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
             'predicate_alias': orig.get('predicate_alias') or rb.get('predicate_alias') or '',
             'relation_iri': rb.get('iri'),
             'relation_label': orig.get('relation') or rb.get('label') or _curie(rb.get('iri')),
-            'qualifiers': dict(orig.get('qualifiers') or {}),
+            'qualifiers': _extract_context_qualifiers(orig),
             'source_page': orig.get('source_page'),
             'quote': orig.get('source_evidence_span') or '',
             'subject': {
                 'mention': orig.get('subject') or sb.get('label') or '',
                 'iri': sb['iri'],
                 'curie': _curie(sb['iri']),
-                'label': sb.get('label') or _curie(sb['iri']),
+                'label': s_label,
                 'mapping': sb.get('mapping') or 'unresolved',
                 'ancestors': _ancestors(sb, reference),
+                'substance': _extract_substance(sb['iri'], s_label, sb, inventory=inventory, local_vocab=local_vocab, cache=substance_cache),
             },
             'object': {
                 'mention': orig.get('object') or ob.get('label') or '',
                 'iri': ob['iri'],
                 'curie': _curie(ob['iri']),
-                'label': ob.get('label') or _curie(ob['iri']),
+                'label': o_label,
                 'mapping': ob.get('mapping') or 'unresolved',
                 'ancestors': _ancestors(ob, reference),
+                'substance': _extract_substance(ob['iri'], o_label, ob, inventory=inventory, local_vocab=local_vocab, cache=substance_cache),
             },
         })
 
@@ -386,7 +570,8 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
             h['subject']['mapping'] == 'broader' or h['object']['mapping'] == 'broader'
             for h in hops
         ) or any(cn['uses_broader'] for cn in conns)
-        has_hierarchy = any(cn['alignment_type'] != 'same_concept' for cn in conns)
+        has_hierarchy = any(cn['alignment_type'] == 'subclass' for cn in conns)
+        has_substance_bridge = any(cn['alignment_type'] == 'substance_bridge' for cn in conns)
         has_context_shift = any(cn['context_tier'] == 'context_shift' for cn in conns)
         context_shift_count = sum(1 for cn in conns if cn['context_tier'] == 'context_shift')
         domain_set = {h['domain'] for h in hops} - {'shared'}
@@ -400,6 +585,7 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
             'paper_trail': papers,
             'uses_broader': uses_broader,
             'has_hierarchy': has_hierarchy,
+            'has_substance_bridge': has_substance_bridge,
             'has_context_shift': has_context_shift,
             'context_shift_count': context_shift_count,
             'hops': hops,
@@ -465,6 +651,8 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
     # Detect explicit crop-to-human intake evidence gap
     has_potato_claims = any(
         'potato' in json.dumps(c['qualifiers']).casefold()
+        or 'potato' in (c['subject'].get('mention') or '').casefold()
+        or 'potato' in (c['object'].get('mention') or '').casefold()
         or c['subject']['iri'] == 'http://purl.obolibrary.org/obo/FOODON_03315354'
         or c['object']['iri'] == 'http://purl.obolibrary.org/obo/FOODON_03315354'
         for c in eligible_claims
@@ -508,6 +696,7 @@ def build_merged_chains(assertions: list[dict], reference=None, *, max_hops: int
             'exact_only_chains': sum(1 for ch in chains if not ch['uses_broader']),
             'broader_included_chains': sum(1 for ch in chains if ch['uses_broader']),
             'hierarchy_chains': sum(1 for ch in chains if ch['has_hierarchy']),
+            'substance_bridge_chains': sum(1 for ch in chains if ch['has_substance_bridge']),
             'convergent_hubs': len(convergent_hubs),
             'blocked_cross_domain_pairs': len(blocked_pairs),
             'evidence_gaps': len(evidence_gaps),

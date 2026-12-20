@@ -27,11 +27,162 @@ from backend.ontology.policies import ENTITY_GROUNDING_POLICY, GROUNDING_POLICY
 from backend.ontology.property_types import check_property_types
 from backend.ontology.usage import direct_property_allowed
 from backend.domain.classification import binding_classified, classification_complete, classification_counts, CLASSIFICATION_POLICY
+from backend.domain.paper_domains import active_core_ontology_sources
+from backend.stages.ontology_grounding.canonical_registry import CanonicalEntityRegistry, normalize_entity_label
+from backend.stages.ontology_grounding.claim_deduplication import build_canonical_claims
 from backend.stages.ontology_grounding.grouping import flag_consistency, CONSISTENCY_POLICY
 from backend.stages.ontology_grounding.source_context import definition_context_stale
 from backend.domain.abbreviations import collect_definitions, expand_claim_names
 
 _cache, _cache_lock = {}, RLock()
+_reg_cache, _reg_cache_lock = {}, RLock()
+
+
+def _dedupe_labels(values):
+    seen = set()
+    out = []
+    for val in values:
+        text = ' '.join(str(val or '').split()).strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low not in seen:
+            seen.add(low)
+            out.append(text)
+    return out
+
+
+def _overlay_entity_metadata(entity, reg):
+    if reg is None:
+        return entity
+    data = getattr(reg, 'data', None) or {}
+    entries = data.get('entries') or {}
+    broader = data.get('broader_entries') or {}
+    cards = data.get('entity_cards') or {}
+    iri = entity.get('iri')
+    label = entity.get('label') or ''
+    norm_lbl = normalize_entity_label(label)
+    reg_entry = None
+    if iri:
+        exact_matches = [e for e in entries.values() if e.get('iri') == iri]
+        if exact_matches:
+            reg_entry = exact_matches[0]
+            alt_pool = [s for e in exact_matches for s in (e.get('altLabels') or ())]
+            hidden_pool = [s for e in exact_matches for s in (e.get('hiddenLabels') or ())]
+        else:
+            alt_pool = []
+            hidden_pool = []
+    else:
+        alt_pool = []
+        hidden_pool = []
+
+    if reg_entry is None and norm_lbl:
+        for b in broader.values():
+            if b.get('normalized_mention') == norm_lbl and (not iri or b.get('iri') == iri):
+                reg_entry = b
+                alt_pool.extend(b.get('altLabels') or ())
+                hidden_pool.extend(b.get('hiddenLabels') or ())
+                break
+
+    card = entity.get('entity_card') if isinstance(entity.get('entity_card'), dict) else None
+    if card is None and iri:
+        for e in entries.values():
+            if e.get('iri') == iri and isinstance(e.get('entity_card'), dict):
+                card = e['entity_card']
+                break
+    if card is None and isinstance(reg_entry, dict) and isinstance(reg_entry.get('entity_card'), dict):
+        card = reg_entry['entity_card']
+    if card is None:
+        probe_mentions = [label, *(o.get('source_mention') for o in entity.get('occurrences') or ())]
+        probe_norms = {normalize_entity_label(m) for m in probe_mentions if m}
+        for rec in cards.values():
+            if rec.get('normalized_mention') in probe_norms and isinstance(rec.get('card'), dict):
+                card = rec['card']
+                break
+
+    updated = {**entity}
+    if not updated.get('skos_pref_label') and isinstance(reg_entry, dict):
+        updated['skos_pref_label'] = reg_entry.get('prefLabel')
+    updated['skos_alt_labels'] = _dedupe_labels([*(updated.get('skos_alt_labels') or ()), *alt_pool])
+    updated['skos_hidden_labels'] = _dedupe_labels([*(updated.get('skos_hidden_labels') or ()), *hidden_pool])
+    if isinstance(card, dict):
+        updated['entity_card'] = deepcopy(card)
+    return updated
+
+
+def _overlay_row_bindings(row, expanded_claim, reg):
+    if reg is None:
+        return row
+    data = getattr(reg, 'data', None) or {}
+    entries = data.get('entries') or {}
+    broader = data.get('broader_entries') or {}
+    bindings = row.get('bindings') or {}
+    new_bindings = dict(bindings)
+    dom = expanded_claim.get('paper_domain')
+    changed = False
+    for role in ('subject', 'object'):
+        binding = bindings.get(role)
+        if not isinstance(binding, dict):
+            continue
+        iri = binding.get('iri')
+        mention = expanded_claim.get(role) or ''
+        src_mention = expanded_claim.get(role + '_source_mention') or ''
+        norm_mention = normalize_entity_label(mention)
+        needs_card = not isinstance(binding.get('entity_card'), dict)
+        needs_pref = not binding.get('skos_pref_label')
+        needs_alts = not binding.get('skos_alt_labels')
+        needs_hidden = not binding.get('skos_hidden_labels')
+        if not (needs_card or needs_pref or needs_alts or needs_hidden):
+            continue
+        reg_entry = entries.get(f"{dom or 'default'}|{iri}") if iri else None
+        if reg_entry is None and iri:
+            reg_entry = next((e for e in entries.values() if e.get('iri') == iri and e.get('entity_card')), None) or next(
+                (e for e in entries.values() if e.get('iri') == iri), None
+            )
+        if reg_entry is None and norm_mention:
+            reg_entry = next(
+                (b for b in broader.values() if b.get('normalized_mention') == norm_mention and b.get('domain') == dom and (not iri or b.get('iri') == iri)),
+                None,
+            ) or next(
+                (b for b in broader.values() if b.get('normalized_mention') == norm_mention and (not iri or b.get('iri') == iri)),
+                None,
+            )
+        card = binding.get('entity_card') if isinstance(binding.get('entity_card'), dict) else None
+        if card is None:
+            for probe in (mention, src_mention):
+                if probe:
+                    card = reg.get_entity_card(dom, probe)
+                    if isinstance(card, dict):
+                        break
+        if card is None and isinstance(reg_entry, dict) and isinstance(reg_entry.get('entity_card'), dict):
+            card = reg_entry['entity_card']
+        patched = {**binding}
+        if isinstance(reg_entry, dict):
+            if needs_pref and reg_entry.get('prefLabel'):
+                patched['skos_pref_label'] = reg_entry['prefLabel']
+            if needs_alts and reg_entry.get('altLabels'):
+                patched['skos_alt_labels'] = list(reg_entry['altLabels'])
+            if needs_hidden and reg_entry.get('hiddenLabels'):
+                patched['skos_hidden_labels'] = list(reg_entry['hiddenLabels'])
+        if iri and binding.get('mapping') in {'exact', 'broader'}:
+            if not patched.get('skos_pref_label') and binding.get('label'):
+                patched['skos_pref_label'] = binding['label']
+            if not patched.get('skos_alt_labels'):
+                syns = (binding.get('retrieved_term') or {}).get('exact_synonyms') or ()
+                if syns:
+                    patched['skos_alt_labels'] = _dedupe_labels(syns)
+            if not patched.get('skos_hidden_labels'):
+                surfaces = _dedupe_labels([mention, src_mention])
+                if surfaces:
+                    patched['skos_hidden_labels'] = surfaces
+        if isinstance(card, dict) and not isinstance(patched.get('entity_card'), dict):
+            patched['entity_card'] = deepcopy(card)
+        if patched != binding:
+            new_bindings[role] = patched
+            changed = True
+    if not changed:
+        return row
+    return {**row, 'bindings': new_bindings}
 
 
 def saved(path, default):
@@ -90,6 +241,23 @@ def searchable_inventory():
 
 def create_router(workspace, *, read_only=False, snapshot_loader=None):
     router = APIRouter(prefix='/api/ontology')
+    snap_cache_lock = RLock()
+    snap_cache = {'key': None, 'value': None}
+    derived_cache = {'key': None, 'value': None}
+
+    def _load_canonical_registry():
+        reg_path = workspace.ONTOLOGY_DIR / DIRECTORY / 'entity_registry.json'
+        if not reg_path.is_file():
+            return None
+        stat = reg_path.stat()
+        stamp = stat.st_mtime_ns, stat.st_size
+        key = str(reg_path)
+        with _reg_cache_lock:
+            cached = _reg_cache.get(key)
+            if not cached or cached[0] != stamp:
+                _reg_cache[key] = (stamp, CanonicalEntityRegistry.load(reg_path))
+            return _reg_cache[key][1]
+
     def read_saved(path, default):
         return snapshot_loader(path, default) if snapshot_loader else saved(path, default)
     def reference():
@@ -97,9 +265,32 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
             return catalog()
         except (OSError, ValueError) as exc:
             raise HTTPException(503, f'Ontology reference unavailable: {exc}') from exc
-    def snapshot():
-        ref = reference()
-        data = read_saved(workspace.ONTOLOGY_DIR / DIRECTORY / 'snapshot.json', {})
+    def snapshot(ref=None):
+        ref = ref if ref is not None else reference()
+        snap_path = workspace.ONTOLOGY_DIR / DIRECTORY / 'snapshot.json'
+        cache_key = None
+        inv_sig = None
+        if snapshot_loader is None:
+            if snap_path.exists():
+                st = snap_path.stat()
+                snap_stamp = (st.st_mtime_ns, st.st_size)
+            else:
+                snap_stamp = None
+            inv_sig = None if read_only else inventory_signature(workspace.ONTOLOGY_DIR)
+            cache_key = (snap_stamp, ref.signature, ref.rules_signature, inv_sig)
+            with snap_cache_lock:
+                if snap_cache['key'] == cache_key and snap_cache['value'] is not None:
+                    return snap_cache['value']
+        elif not read_only:
+            inv_sig = inventory_signature(workspace.ONTOLOGY_DIR)
+        data = read_saved(snap_path, {})
+        if not data:
+            result = {'assertions': [], 'entities': [], 'counts': {**classification_counts([], ref), 'mapped_claims': 0}, 'stale': False}
+            if snapshot_loader is None:
+                with snap_cache_lock:
+                    snap_cache['key'] = cache_key
+                    snap_cache['value'] = result
+            return result
         rows = []
         for row in data.get('assertions', []):
             updated = deepcopy(row)
@@ -131,9 +322,59 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
         if (data.get('catalog_signature') != ref.signature
                 or data.get('rules_signature') != ref.rules_signature
                 or policy_stale
-                or not read_only and data.get('source_inventory') != inventory_signature(workspace.ONTOLOGY_DIR)):
-            return {**data, 'stale': True}
-        return data
+                or not read_only and data.get('source_inventory') != inv_sig):
+            result = {**data, 'stale': True}
+        else:
+            result = data
+        if snapshot_loader is None:
+            with snap_cache_lock:
+                snap_cache['key'] = cache_key
+                snap_cache['value'] = result
+        return result
+
+    def _derived_views(state, ref, reg):
+        dkey = None
+        if snapshot_loader is None:
+            reg_path = workspace.ONTOLOGY_DIR / DIRECTORY / 'entity_registry.json'
+            if reg is None:
+                reg_stamp = None
+            elif reg_path.is_file():
+                st = reg_path.stat()
+                reg_stamp = (st.st_mtime_ns, st.st_size)
+            else:
+                reg_stamp = id(reg)
+            with snap_cache_lock:
+                dkey = (snap_cache['key'], reg_stamp)
+                if derived_cache['key'] == dkey and derived_cache['value'] is not None:
+                    return derived_cache['value']
+        raw_assertions = state.get('assertions', [])
+        glossary = collect_definitions([r['original_claim'] for r in raw_assertions])
+        expanded_by_id = {}
+        enriched_by_id = {}
+        for r in raw_assertions:
+            cid_key = (r['document_key'], r['candidate_id'])
+            expanded = expand_claim_names(r['original_claim'], glossary)
+            expanded_by_id[cid_key] = expanded
+            enriched_row = _overlay_row_bindings(r, expanded, reg)
+            enriched_by_id[cid_key] = {
+                **enriched_row,
+                'original_claim': expanded,
+                'classification_complete': classification_complete(r, ref),
+                'revision': revision(r),
+            }
+        derived = {
+            'glossary': glossary,
+            'expanded_by_id': expanded_by_id,
+            'enriched_by_id': enriched_by_id,
+            'canonical_by_scope': {},
+            'counts_by_scope': {},
+            'entity_lists': {},
+        }
+        if snapshot_loader is None:
+            with snap_cache_lock:
+                derived_cache['key'] = dkey
+                derived_cache['value'] = derived
+        return derived
 
     def display_fact(fact, ref):
         names = {'http://www.w3.org/2000/01/rdf-schema#subClassOf': 'is a subclass of',
@@ -144,9 +385,11 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
 
     @router.get('/status')
     def status():
-        ref, state = reference(), snapshot()
+        ref = reference()
+        state = snapshot(ref)
         inv = searchable_inventory()
-        class_count = inv.class_count() if inv is not None else ref.selectable_counts['class']
+        core_sources = active_core_ontology_sources()
+        class_count = inv.class_count(allowed_sources=core_sources) if inv is not None else ref.selectable_counts['class']
         term_counts = {**ref.selectable_counts, 'class': class_count}
         all_term_counts = {**ref.all_counts, 'class': class_count if inv is not None else ref.all_counts['class']}
         return {'profile': ref.profile, 'catalog_signature': ref.signature, 'reference_terms': len(ref.terms),
@@ -160,10 +403,10 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
 
     featured_cache = {'key': None, 'terms': []}
 
-    def _featured_snapshot_classes(inv):
+    def _featured_snapshot_classes(inv, allowed_sources):
         state = snapshot()
         assertions = state.get('assertions') or []
-        cache_key = (state.get('completed_at'), len(assertions), id(inv))
+        cache_key = (state.get('completed_at'), len(assertions), id(inv), allowed_sources)
         if featured_cache['key'] == cache_key:
             return featured_cache['terms']
         counts = Counter()
@@ -179,7 +422,7 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
         items = []
         for iri, _cnt in counts.most_common():
             found_term = inv.get_term(iri)
-            if found_term and found_term.get('definition'):
+            if found_term and found_term.get('definition') and set(found_term.get('sources') or ()) & allowed_sources:
                 items.append((counts[iri], found_term))
         items.sort(key=lambda pair: (-pair[0], pair[1]['label'].casefold(), pair[1]['iri']))
         featured = [t for _, t in items]
@@ -191,21 +434,22 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
     def terms(q: str = '', kind: Literal['class', 'object_property', 'data_property'] = 'class',
               selectable: bool = False, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
         if kind == 'class' and (inv := searchable_inventory()) is not None:
+            core_sources = active_core_ontology_sources()
             if not q.strip():
-                featured = _featured_snapshot_classes(inv)
+                featured = _featured_snapshot_classes(inv, core_sources)
                 if featured:
-                    total = inv.class_count()
+                    total = inv.class_count(allowed_sources=core_sources)
                     if offset < len(featured):
                         head = featured[offset:offset + limit]
                         if len(head) == limit:
                             return {'terms': head, 'total': total, 'offset': offset, 'limit': limit}
                         needed = limit - len(head)
                         seen = {t['iri'] for t in featured}
-                        rest = inv.search_classes('', limit=min(100, needed + len(featured)), offset=0)['terms']
+                        rest = inv.search_classes('', limit=min(100, needed + len(featured)), offset=0, allowed_sources=core_sources)['terms']
                         tail = [t for t in rest if t['iri'] not in seen][:needed]
                         return {'terms': head + tail, 'total': total, 'offset': offset, 'limit': limit}
-                    return inv.search_classes('', limit=limit, offset=offset - len(featured))
-            return inv.search_classes(q, limit=limit, offset=offset)
+                    return inv.search_classes('', limit=limit, offset=offset - len(featured), allowed_sources=core_sources)
+            return inv.search_classes(q, limit=limit, offset=offset, allowed_sources=core_sources)
         return reference().search(q, kind, limit=limit, offset=offset, selectable=selectable)
 
     @router.get('/hierarchy')
@@ -273,10 +517,10 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                     'catalog_signature': ref.signature,
                     'inventory_signature': inv.signature,
                     'assertion_count': sum(any(b.get('iri') == iri or b.get('canonical_iri') == canonical
-                                               for b in r['bindings'].values()) for r in snapshot().get('assertions', [])),
+                                               for b in r['bindings'].values()) for r in snapshot(ref).get('assertions', [])),
                 }
         if iri not in ref.terms:
-            matches = [b['retrieved_term'] for r in snapshot().get('assertions', []) for b in r['bindings'].values()
+            matches = [b['retrieved_term'] for r in snapshot(ref).get('assertions', []) for b in r['bindings'].values()
                        if b.get('iri') == iri and b.get('retrieved_term')]
             if not matches:
                 raise HTTPException(404, 'Term not present in the frozen reference or the grounded inventory')
@@ -297,60 +541,167 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                 'has_children': bool(children),
                 'catalog_signature': ref.signature,
                 'assertion_count': sum(any(b.get('iri') == iri or b.get('canonical_iri') == ref.canonical_equivalent(iri)
-                                           for b in r['bindings'].values()) for r in snapshot().get('assertions', []))}
+                                           for b in r['bindings'].values()) for r in snapshot(ref).get('assertions', []))}
 
     @router.get('/assertions')
     def assertions(iri: str | None = None, document: str | None = None, q: str = '',
                    scope: Literal['all', 'in_scope', 'out_of_scope', 'needs_review'] = 'all',
+                   grouped: bool = False,
                    limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0)):
-        state = snapshot()
         ref = reference()
+        state = snapshot(ref)
+        reg = _load_canonical_registry()
+        derived = _derived_views(state, ref, reg)
+        enriched_by_id = derived['enriched_by_id']
         canonical = ref.canonical_equivalent(iri) if iri else None
         rows = [r for r in state.get('assertions', []) if (not iri or any(b.get('iri') == iri or b.get('canonical_iri') == canonical for b in r['bindings'].values()))
                 and (not document or r['document_key'] == document) and (scope == 'all' or r['scope'] == scope)
                 and (not q or q.casefold() in json.dumps(r['original_claim'], ensure_ascii=False).casefold())]
-        glossary = collect_definitions([r['original_claim'] for r in state.get('assertions', [])])
-        return {'assertions': [{**r, 'original_claim': expand_claim_names(r['original_claim'], glossary),
-                                'classification_complete': classification_complete(r, ref),
-                                'revision': revision(r)} for r in rows[offset:offset + limit]],
+        unprocessed = [p.parent.name for p in workspace.ONTOLOGY_DIR.glob('*/candidates.jsonl')
+                       if not (p.parent / 'ontology_grounding.jsonl').exists()]
+        use_scope_cache = (snapshot_loader is None and not iri and not document and not q)
+        counts = None
+        if use_scope_cache:
+            with snap_cache_lock:
+                counts = derived['counts_by_scope'].get(scope)
+        if counts is None:
+            counts = classification_counts(rows, ref)
+            if use_scope_cache:
+                with snap_cache_lock:
+                    derived['counts_by_scope'][scope] = counts
+        if grouped:
+            grouped_payload = None
+            if use_scope_cache:
+                with snap_cache_lock:
+                    grouped_payload = derived['canonical_by_scope'].get(scope)
+            if grouped_payload is None:
+                enriched_rows = [enriched_by_id[(r['document_key'], r['candidate_id'])] for r in rows]
+                grouped_payload = build_canonical_claims(enriched_rows, reference=ref)
+                if use_scope_cache:
+                    with snap_cache_lock:
+                        derived['canonical_by_scope'][scope] = grouped_payload
+            claims = grouped_payload['claims']
+            return {
+                'canonical_claims': claims[offset:offset + limit],
+                'assertions': [],
+                'grouped': True,
+                'canonical_summary': grouped_payload['summary'],
+                'total': len(claims),
+                'raw_total': len(rows),
+                'offset': offset,
+                'limit': limit,
+                'stale': state.get('stale', False),
+                'counts': counts,
+                'unprocessed_documents': unprocessed,
+            }
+        page_rows = [enriched_by_id[(r['document_key'], r['candidate_id'])] for r in rows[offset:offset + limit]]
+        return {'assertions': page_rows,
                 'total': len(rows), 'offset': offset, 'limit': limit, 'stale': state.get('stale', False),
-                'counts': classification_counts(rows, ref),
-                'unprocessed_documents': [p.parent.name for p in workspace.ONTOLOGY_DIR.glob('*/candidates.jsonl')
-                                          if not (p.parent / 'ontology_grounding.jsonl').exists()]}
+                'counts': counts,
+                'unprocessed_documents': unprocessed}
+
+    @router.get('/extracted-claims')
+    def extracted_claims(document: str | None = None, q: str = '',
+                         limit: int = Query(15, ge=1, le=100), offset: int = Query(0, ge=0)):
+        query_cf = q.strip().casefold()
+        docs = []
+        rows = []
+        for path in sorted(workspace.ONTOLOGY_DIR.glob('*/candidates.jsonl')):
+            doc_dir = path.parent
+            if (doc_dir / 'ontology_grounding.jsonl').exists():
+                continue
+            doc_key = doc_dir.name
+            docs.append(doc_key)
+            if document and doc_key != document:
+                continue
+            candidates = read_jsonl(path)
+            glossary = collect_definitions(candidates)
+            summary = saved(doc_dir / 'summary.json', {})
+            summary = summary if isinstance(summary, dict) else {}
+            for cand in candidates:
+                expanded = expand_claim_names(cand, glossary)
+                if query_cf and query_cf not in json.dumps(expanded, ensure_ascii=False).casefold():
+                    continue
+                rows.append({
+                    'document_key': doc_key,
+                    'candidate_id': expanded.get('candidate_id', ''),
+                    'paper_domain': expanded.get('paper_domain') or summary.get('paper_domain'),
+                    'paper_domain_label': summary.get('paper_domain_label'),
+                    'claim': expanded,
+                })
+        return {
+            'claims': rows[offset:offset + limit],
+            'total': len(rows),
+            'offset': offset,
+            'limit': limit,
+            'documents': docs,
+        }
 
     @router.get('/entities')
     def entities(q: str = '', document: str | None = None,
                  status: Literal['all', 'classified', 'grounded', 'vocabulary_gap', 'alignment_review', 'classification', 'review'] = 'all',
                  limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0),
                  unique: bool = False):
-        state = snapshot()
         ref = reference()
+        state = snapshot(ref)
+        reg = _load_canonical_registry()
+        derived = _derived_views(state, ref, reg)
+        expanded_by_id = derived['expanded_by_id']
         assertions = {(r['document_key'], r['candidate_id']): r for r in state.get('assertions', [])}
-        glossary = collect_definitions([r['original_claim'] for r in assertions.values()])
+        glossary = derived['glossary']
         raw_entities = state.get('entities', [])
-        if unique:
-            grouped = {}
-            for e in raw_entities:
-                norm_lbl = (e.get('label') or '').strip().casefold()
-                key = (norm_lbl, e.get('iri') or '', e.get('mapping') or '', e.get('status') or '', e.get('alignment_category') or '')
-                if key not in grouped:
-                    grouped[key] = {
-                        **e,
-                        'id': f"uniq-{stable_hash(f'{key[0]}|{key[1]}|{key[2]}', 24)}",
-                        'occurrences': list(e.get('occurrences', []))
-                    }
-                else:
-                    grouped[key]['occurrences'].extend(e.get('occurrences', []))
-            entity_list = list(grouped.values())
-        else:
-            entity_list = raw_entities
+        unique_key = bool(unique)
+        entity_list = None
+        if snapshot_loader is None:
+            with snap_cache_lock:
+                entity_list = derived['entity_lists'].get(unique_key)
+        if entity_list is None:
+            if unique_key:
+                grouped = {}
+                for e in raw_entities:
+                    norm_lbl = (e.get('label') or '').strip().casefold()
+                    key = (norm_lbl, e.get('iri') or '', e.get('mapping') or '', e.get('status') or '', e.get('alignment_category') or '')
+                    if key not in grouped:
+                        grouped[key] = {
+                            **e,
+                            'id': f"uniq-{stable_hash(f'{key[0]}|{key[1]}|{key[2]}', 24)}",
+                            'skos_alt_labels': _dedupe_labels(e.get('skos_alt_labels') or ()),
+                            'skos_hidden_labels': _dedupe_labels(e.get('skos_hidden_labels') or ()),
+                            'occurrences': list(e.get('occurrences', []))
+                        }
+                    else:
+                        grouped[key]['occurrences'].extend(e.get('occurrences', []))
+                        grouped[key]['skos_alt_labels'] = _dedupe_labels([
+                            *grouped[key].get('skos_alt_labels', ()),
+                            *(e.get('skos_alt_labels') or ()),
+                        ])
+                        grouped[key]['skos_hidden_labels'] = _dedupe_labels([
+                            *grouped[key].get('skos_hidden_labels', ()),
+                            *(e.get('skos_hidden_labels') or ()),
+                        ])
+                        if grouped[key].get('entity_card') is None and isinstance(e.get('entity_card'), dict):
+                            grouped[key]['entity_card'] = deepcopy(e['entity_card'])
+                entity_list = [_overlay_entity_metadata(e, reg) for e in grouped.values()]
+            else:
+                entity_list = [_overlay_entity_metadata(e, reg) for e in raw_entities]
+            if snapshot_loader is None:
+                with snap_cache_lock:
+                    derived['entity_lists'][unique_key] = entity_list
         found = []
         status_counts = Counter({'grounded': 0, 'classified': 0, 'vocabulary_gap': 0, 'alignment_review': 0, 'classification': 0, 'review': 0, 'all': 0})
         for entity in entity_list:
             occurrences = [o for o in entity['occurrences'] if not document or o['document_key'] == document]
             if not occurrences:
                 continue
-            if q and q.casefold() not in json.dumps([entity['label'], entity['iri'], occurrences], ensure_ascii=False).casefold():
+            search_blob = [
+                entity['label'],
+                entity['iri'],
+                entity.get('skos_pref_label'),
+                entity.get('skos_alt_labels') or (),
+                entity.get('skos_hidden_labels') or (),
+                occurrences,
+            ]
+            if q and q.casefold() not in json.dumps(search_blob, ensure_ascii=False).casefold():
                 continue
             status_counts[entity['status']] += 1
             review_flagged = (entity.get('alignment_category') == 'review'
@@ -377,7 +728,12 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                 continue
             if status not in {'all', 'classified'} and (category if status in {'classification', 'review'} else entity['status']) != status:
                 continue
-            found.append({**entity, 'occurrences': occurrences, 'occurrence_count': len(occurrences)})
+            found.append({
+                **entity,
+                'occurrences': occurrences,
+                'occurrence_count': len(occurrences),
+                'document_count': len({o['document_key'] for o in occurrences}),
+            })
         page = []
         for entity in found[offset:offset + limit]:
             occurrences = []
@@ -385,7 +741,7 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                 row = assertions.get((occurrence['document_key'], occurrence['candidate_id']))
                 if not row:
                     continue
-                claim = expand_claim_names(row['original_claim'], glossary)
+                claim = expanded_by_id.get((occurrence['document_key'], occurrence['candidate_id'])) or expand_claim_names(row['original_claim'], glossary)
                 s, sc, r, o, oc, formatted_claim = _format_claim(claim)
                 occurrences.append({
                     **occurrence,
@@ -411,7 +767,8 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
             page.append({**entity, 'label': label, 'occurrences': occurrences})
         return {'entities': page, 'total': len(found), 'offset': offset, 'limit': limit,
                 'stale': state.get('stale', False), 'counts': state.get('counts', {}),
-                'status_counts': dict(status_counts)}
+                'status_counts': dict(status_counts),
+                'canonical_registry_stats': reg.stats() if reg else state.get('canonical_entity_registry')}
 
     @router.get('/relations')
     def relations(q: str = '', document: str | None = None,
@@ -419,11 +776,14 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                   scope: Literal['in_scope', 'all'] = 'in_scope',
                   status: Literal['grounded', 'classification', 'classified', 'unresolved', 'unused', 'all'] = 'grounded',
                   limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
-        state = snapshot()
         ref = reference()
+        state = snapshot(ref)
+        reg = _load_canonical_registry()
+        derived = _derived_views(state, ref, reg)
+        expanded_by_id = derived['expanded_by_id']
         raw_assertions = state.get('assertions', [])
         assertions = {(r['document_key'], r['candidate_id']): r for r in raw_assertions}
-        glossary = collect_definitions([r['original_claim'] for r in raw_assertions])
+        glossary = derived['glossary']
         if group_by == 'property':
             if status == 'unused':
                 raise HTTPException(422, 'Unused reference properties are available in the Ontology browser')
@@ -432,7 +792,7 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
             for item in result['relations']:
                 for occurrence in item['occurrences']:
                     row = assertions[(occurrence['document_key'], occurrence['candidate_id'])]
-                    claim = expand_claim_names(row['original_claim'], glossary)
+                    claim = expanded_by_id.get((occurrence['document_key'], occurrence['candidate_id'])) or expand_claim_names(row['original_claim'], glossary)
                     occurrence.update(evidence=claim.get('source_evidence_span'), claim_text=_format_claim(claim)[-1])
             return {**result, 'stale': state.get('stale', False)}
         built = relation_registry(raw_assertions, ref, scope=scope, document=document)
@@ -445,7 +805,7 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                         *(v['label'] for v in item.get('raw_variants', []))]
             for occ in item.get('occurrences', []):
                 row = assertions.get((occ['document_key'], occ['candidate_id']))
-                claim = expand_claim_names(row['original_claim'], glossary) if row else {}
+                claim = (expanded_by_id.get((occ['document_key'], occ['candidate_id'])) or expand_claim_names(row['original_claim'], glossary)) if row else {}
                 _, _, _, _, _, text = _format_claim(claim)
                 haystack.extend([occ.get('relation_phrase'), occ.get('reason'), occ.get('candidate_id'), text])
             return needle in ' '.join(str(x) for x in haystack if x).casefold()
@@ -470,7 +830,7 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
                 row = assertions.get((occ['document_key'], occ['candidate_id']))
                 if not row:
                     continue
-                claim = expand_claim_names(row['original_claim'], glossary)
+                claim = expanded_by_id.get((occ['document_key'], occ['candidate_id'])) or expand_claim_names(row['original_claim'], glossary)
                 _, _, _, _, _, formatted_claim = _format_claim(claim)
                 occurrences.append({
                     **occ,
@@ -634,6 +994,12 @@ def create_router(workspace, *, read_only=False, snapshot_loader=None):
             flag_consistency(rows)
             save_rows(path, rows)
             workspace.rebuild_ontology(workspace.ONTOLOGY_DIR, ref)
+            with snap_cache_lock:
+                snap_cache['key'] = None
+                snap_cache['value'] = None
+                derived_cache['key'] = None
+                derived_cache['value'] = None
+                featured_cache['key'] = None
             label = 'Extraction review' if options.role == 'extraction' else 'Mapping'
             return {'message': label + ' saved. This is not scientific validation.', 'revision': revision(row)}
     return router

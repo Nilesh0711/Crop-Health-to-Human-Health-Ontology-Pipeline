@@ -34,6 +34,24 @@ from backend.stages.claim_extraction.contract import (
 from backend.stages.ontology_grounding.vocabulary import catalog_term_map
 from backend.stages.ontology_grounding.shortlists import cultivar_definitions, lexical_properties, treatment_candidates
 from backend.domain.abbreviations import collect_definitions, relevant_definitions, expand_claim_names, VERSION as ABBREVIATIONS_VERSION
+from backend.domain.paper_domains import (
+    allowed_ontology_sources,
+    domain_metadata,
+    domain_ontology_priority,
+    grounding_scope_profile,
+    normalize_paper_domain,
+)
+from backend.stages.ontology_grounding.canonical_registry import (
+    CANONICAL_REGISTRY_VERSION,
+    CanonicalEntityRegistry,
+    has_incomplete_components,
+    normalize_entity_label,
+    required_bfo_bucket,
+)
+from backend.stages.ontology_grounding.entity_enrichment import (
+    enrich_entity,
+    enrichment_search_queries,
+)
 from backend.stages.ontology_grounding.source_context import definition_contexts, POLICY as DEFINITION_CONTEXT_POLICY
 
 CLASS_SELECTION_POLICY = 'all-approved-classes-v1'
@@ -96,7 +114,170 @@ def _closed_relation_issue_no_inventory(catalog, candidate, bindings, iri, mappi
     return None
 
 
-def request_packet(claims, reference, *, glossary=None, source_definitions=None, inventory=None, cultivars=None):
+def _build_fixed_relation_binding(catalog, candidate, bindings, inventory):
+    """Build the fixed closed-predicate binding and check endpoint type compatibility."""
+    if candidate.get('measured_comparison'):
+        return {
+            'iri': None, 'label': None, 'canonical_iri': None, 'mapping': 'unresolved',
+            'reason': 'Measured comparison retained as an observation.',
+            'fixed_from_extraction': True,
+        }
+    fixed_iri = candidate['proposed_relation_iri']
+    fixed_term = catalog.terms.get(fixed_iri, {})
+    allowed = fixed_term.get('allowed_mappings', ('exact', 'broader', 'unresolved'))
+    fixed_mapping = candidate.get('proposed_relation_mapping') or 'broader'
+    if fixed_mapping not in allowed:
+        fixed_mapping = 'broader' if 'broader' in allowed else 'unresolved'
+    detail_loss = list(candidate.get('proposed_relation_detail_loss') or [])
+    rel_reason = (
+        f"Fixed during closed-relation extraction ({candidate.get('predicate_alias') or ''}): "
+        f"{fixed_term.get('label') or fixed_iri}"
+        + (f" [omits: {', '.join(detail_loss)}]" if detail_loss else '.')
+    )
+    rel_binding = {
+        'iri': fixed_iri,
+        'label': fixed_term.get('label'),
+        'canonical_iri': catalog.canonical_equivalent(fixed_iri),
+        'mapping': fixed_mapping,
+        'reason': rel_reason,
+        'fixed_from_extraction': True,
+        'predicate_alias': candidate.get('predicate_alias'),
+        'predicate_set_version': candidate.get('predicate_set_version', CLOSED_PREDICATE_SET_VERSION),
+        'candidate_iris': [fixed_iri],
+        'candidate_terms': [{
+            'iri': fixed_iri,
+            'label': fixed_term.get('label'),
+            'definition': fixed_term.get('definition', ''),
+        }],
+    }
+    if fixed_mapping == 'unresolved':
+        issue = f"Fixed property '{fixed_term.get('label') or fixed_iri}' permits only {list(allowed)}."
+    elif inventory is not None:
+        issue = inventory.relation_issue(catalog, candidate, bindings, fixed_iri, fixed_mapping)
+    else:
+        issue = _closed_relation_issue_no_inventory(catalog, candidate, bindings, fixed_iri, fixed_mapping)
+    if issue:
+        rel_binding['under_review'] = True
+        rel_binding['admission_reason'] = issue
+    return rel_binding
+
+
+def _term_payload_from_registry(entry, *, inventory=None, catalog=None):
+    iri = entry['iri']
+    inv_term = inventory.get_term(iri) if inventory is not None and hasattr(inventory, 'get_term') else None
+    cat_term = catalog.terms.get(iri, {}) if catalog is not None else {}
+    raw = inv_term or cat_term
+    source = (
+        entry.get('source')
+        or ((inv_term or {}).get('sources') or [None])[0]
+        or cat_term.get('source')
+        or (cat_term.get('sources') or [None])[0]
+    )
+    payload = {
+        'iri': iri,
+        'label': raw.get('label') or entry.get('prefLabel') or iri,
+        'definition': raw.get('definition') or '',
+        'exact_synonyms': list(raw.get('exact_synonyms') or entry.get('altLabels') or ()),
+        'parents': list(raw.get('parents') or ()),
+        'kind': 'class',
+    }
+    if source:
+        payload['source'] = source
+    if inventory is not None:
+        payload['inventory_signature'] = inventory.signature
+    if entry.get('upper_types'):
+        payload['upper_types'] = list(entry['upper_types'])
+    return {k: v for k, v in payload.items() if v not in (None, (), []) or k in {'iri', 'label', 'kind'}}
+
+
+def _try_registry_binding(claim, role, *, document_key, registry, catalog, inventory, glossary,
+                          source_definitions, cultivars, default_paper_domain):
+    """Attempt to resolve one claim endpoint deterministically from the SKOS entity registry."""
+    expanded = expand_claim_names(claim, glossary)
+    claim_domain = normalize_paper_domain(claim.get('paper_domain')) or normalize_paper_domain(default_paper_domain)
+    domain_sources = allowed_ontology_sources(claim_domain)
+    domain_prio = domain_ontology_priority(claim_domain)
+    fixed_iri = claim.get('proposed_relation_iri')
+    fixed_reqs = effective_property_restrictions(catalog, fixed_iri) if fixed_iri else None
+    req_anc = fixed_reqs['domain' if role == 'subject' else 'range'] if fixed_reqs else ()
+    unsupported = fixed_reqs['unsupported_domain' if role == 'subject' else 'unsupported_range'] if fixed_reqs else False
+    if unsupported:
+        return None
+    if (cultivars or {}).get((claim['candidate_id'], role)):
+        return None
+    if inventory is not None:
+        _, setup = treatment_candidates(catalog, expanded, role, glossary, inventory=inventory)
+        if setup:
+            return None
+
+    mention = expanded[role]
+    entry = registry.lookup(
+        claim_domain,
+        mention,
+        required_ancestors=req_anc,
+        allowed_sources=domain_sources,
+        source_priority=domain_prio,
+    )
+    if entry is None:
+        return None
+
+    iri = entry['iri']
+    concept = _term_payload_from_registry(entry, inventory=inventory, catalog=catalog)
+    if domain_sources is not None and concept.get('source') not in domain_sources:
+        return None
+    ancestors = (
+        list(inventory.ancestors(catalog, iri)) if inventory is not None
+        else list(class_ancestors(catalog, iri))
+    )
+    if req_anc and not (set(req_anc) <= set(ancestors)):
+        return None
+
+    def_records = {}
+    def_ids = []
+    for record in (source_definitions or {}).get(claim['candidate_id'], {}).get(role, ()):
+        cid = 'definition-' + stable_hash(json.dumps(record, sort_keys=True), 24)
+        def_records[cid] = record
+        def_ids.append(cid)
+    methods = ' '.join(def_records[k].get('text', '') for k in def_ids)
+
+    occurrence = 'mention-' + stable_hash(f'{document_key}|{claim["candidate_id"]}|{role}', 32)
+    binding = {
+        'reason': (entry.get('reason')
+                   or f"Reused canonical entity '{entry['prefLabel']}' ({entry.get('curie') or iri}) from SKOS registry."),
+        'mapping': entry['mapping'],
+        'iri': iri,
+        'label': concept.get('label') or entry['prefLabel'],
+        'canonical_iri': catalog.canonical_equivalent(iri),
+        'denotation': entry.get('denotation') or 'concept',
+        'occurrence_id': occurrence,
+        'entity_id': occurrence,
+        'candidate_iris': [iri],
+        'candidate_terms': [concept],
+        'retrieved_term': concept,
+        'verified_ancestor_iris': ancestors,
+        'skos_pref_label': entry['prefLabel'],
+        'skos_alt_labels': list(entry.get('altLabels') or ()),
+        'skos_hidden_labels': list(entry.get('hiddenLabels') or ()),
+        'registry_reused': True,
+        'registry_key': entry.get('_registry_key'),
+        '_registry_entry_kind': entry.get('_entry_kind'),
+    }
+    if isinstance(entry.get('entity_card'), dict):
+        binding['entity_card'] = deepcopy(entry['entity_card'])
+    if inventory is not None:
+        claim_item = {
+            role: mention,
+            'source_evidence_span': claim.get('source_evidence_span', ''),
+            'extraction_type_hints': claim.get('extraction_type_hints') or {},
+        }
+        inventory.admit(claim_item, role, binding, concept, methods)
+        if binding.get('mapping') != entry['mapping'] or not binding.get('iri'):
+            return None
+    return binding
+
+
+def request_packet(claims, reference, *, glossary=None, source_definitions=None, inventory=None, cultivars=None,
+                   default_paper_domain=None, locked_bindings=None, entity_cards=None):
     catalog = getattr(reference, 'catalog', reference)
     entity_only = bool(claims) and all(uses_entity_only_grounding(claim) for claim in claims)
     fixed_iris = {claim['proposed_relation_iri'] for claim in claims if claim.get('proposed_relation_iri')} if entity_only else set()
@@ -117,7 +298,7 @@ def request_packet(claims, reference, *, glossary=None, source_definitions=None,
         key = f'C{number}'
         item = {}
         for k in ('subject', 'subject_context', 'relation', 'object', 'object_context',
-                  'qualifiers', 'measured_comparison', 'source_evidence_span', 'source_local_context',
+                  'qualifiers', 'fcn_claim', 'measured_comparison', 'source_evidence_span', 'source_local_context',
                   'extraction_type_hints', 'source_evidence_section_heading', 'source_section_context'):
             val = claim.get(k)
             if val not in (None, '', {}, []):
@@ -146,7 +327,22 @@ def request_packet(claims, reference, *, glossary=None, source_definitions=None,
         fixed_reqs = effective_property_restrictions(catalog, fixed_iri) if fixed_iri else None
         if fixed_iri:
             item['fixed_property'] = _fixed_property_entry(catalog, fixed_meta_by_iri.get(fixed_iri, {}), claim)
+        claim_domain = normalize_paper_domain(claim.get('paper_domain')) or normalize_paper_domain(default_paper_domain)
+        role_cards = {}
+        for role in ('subject', 'object'):
+            locked = (locked_bindings or {}).get((claim['candidate_id'], role))
+            if entity_cards and not (locked and locked.get('iri')):
+                dom_key = claim_domain or 'default'
+                card = (
+                    entity_cards.get((claim['candidate_id'], role))
+                    or entity_cards.get((dom_key, normalize_entity_label(item[role])))
+                )
+                if card:
+                    role_cards[role] = card
+                    item[role + '_entity_card'] = deepcopy(card)
         if inventory is not None:
+            domain_sources = allowed_ontology_sources(claim_domain)
+            domain_prio = domain_ontology_priority(claim_domain)
             lineages = {}
             for role in ('subject', 'object'):
                 cultivar = (cultivars or {}).get((claim['candidate_id'], role))
@@ -157,10 +353,20 @@ def request_packet(claims, reference, *, glossary=None, source_definitions=None,
                     item[role + '_treatment_source'] = setup
                 methods = ' '.join(definition_records[k]['text'] for k in item.get(role + '_definition_context_ids', []))
                 req_ancestors = fixed_reqs['domain' if role == 'subject' else 'range'] if fixed_reqs else ()
-                hits = inventory.candidates(catalog, item[role], (item.get('extraction_type_hints') or {}).get(role, ''),
-                                            item.get('source_evidence_span', ''), abbr, cultivar=cultivar,
-                                            treatment_iris=treatment_iris, treatment_source=setup, methods_context=methods,
-                                            required_ancestors=req_ancestors)
+                locked = (locked_bindings or {}).get((claim['candidate_id'], role))
+                card = role_cards.get(role)
+                if locked and locked.get('iri'):
+                    hits = [deepcopy(locked.get('retrieved_term') or _term_payload_from_registry(
+                        {'iri': locked['iri'], 'prefLabel': locked.get('label') or locked['iri']},
+                        inventory=inventory, catalog=catalog,
+                    ))]
+                else:
+                    eq = enrichment_search_queries(card, item[role]) if card else None
+                    hits = inventory.candidates(catalog, item[role], (item.get('extraction_type_hints') or {}).get(role, ''),
+                                                item.get('source_evidence_span', ''), abbr, cultivar=cultivar,
+                                                treatment_iris=treatment_iris, treatment_source=setup, methods_context=methods,
+                                                required_ancestors=req_ancestors, allowed_sources=domain_sources,
+                                                source_priority=domain_prio, enrichment_queries=eq)
                 choices = []
                 lineages[role] = {}
                 for term in hits:
@@ -194,16 +400,29 @@ def request_packet(claims, reference, *, glossary=None, source_definitions=None,
                     item['verified_relation_endpoint_matches'] = type_matches
         elif fixed_reqs:
             all_aliases = list(terms)
+            if locked_bindings:
+                iri_to_alias = {iri: alias for alias, iri in core_iris.items()}
+                for role in ('subject', 'object'):
+                    locked = locked_bindings.get((claim['candidate_id'], role))
+                    if locked and locked.get('iri') in iri_to_alias:
+                        item[role + '_candidates'] = [iri_to_alias[locked['iri']]]
+            subj_aliases = item.get('subject_candidates', all_aliases)
+            obj_aliases = item.get('object_candidates', all_aliases)
             static_lineages = {alias: set(class_ancestors(catalog, core_iris[alias])) for alias in all_aliases}
-            dom_matches = _compatible_aliases(all_aliases, static_lineages, fixed_reqs['domain'], fixed_reqs['unsupported_domain'])
-            rng_matches = _compatible_aliases(all_aliases, static_lineages, fixed_reqs['range'], fixed_reqs['unsupported_range'])
+            dom_matches = _compatible_aliases(subj_aliases, static_lineages, fixed_reqs['domain'], fixed_reqs['unsupported_domain'])
+            rng_matches = _compatible_aliases(obj_aliases, static_lineages, fixed_reqs['range'], fixed_reqs['unsupported_range'])
             item['domain_compatible_subject_candidates'] = dom_matches
             item['range_compatible_object_candidates'] = rng_matches
             item['verified_relation_endpoint_matches'] = {'subject': dom_matches, 'object': rng_matches}
         proposals[key] = item
     if inventory and not entity_only:
         _, _, _, relations, _ = catalog_term_map(reference, selected_properties=shortlisted_properties)
-    payload = {'scope': {k: catalog.profile[k] for k in ('id', 'crop', 'research_question', 'scope_description')},
+    batch_domains = [
+        dom for c in claims
+        if (dom := (normalize_paper_domain(c.get('paper_domain')) or normalize_paper_domain(default_paper_domain)))
+    ]
+    domain_scope = grounding_scope_profile(batch_domains[0]) if batch_domains else None
+    payload = {'scope': domain_scope or {k: catalog.profile[k] for k in ('id', 'crop', 'research_question', 'scope_description')},
                'terms': terms, 'relations': relations, 'reading_contexts': reading_contexts, 'claims': proposals}
     if entity_only:
         payload['entity_only'] = True
@@ -216,7 +435,7 @@ def request_packet(claims, reference, *, glossary=None, source_definitions=None,
 
 def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_size=1, workers=None,
                   emit=lambda *args: None, source_packets=None, include_definitions=True, inventory=None,
-                  preserve_unselected=False):
+                  preserve_unselected=False, canonical_registry_path=None, enrich_entities=False):
     if not 1 <= batch_size <= 3:
         raise ValueError('Ontology grounding batch size must be 1–3 claims')
     workers = workers if workers is not None else getattr(getattr(client, 'settings', None), 'ontology_grounding_workers', 1)
@@ -237,6 +456,23 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
     if wire_format not in {'tsv', 'json'}:
         raise ValueError('Grounding output format must be tsv or json')
     valid = [c for c in candidates if not c.get('schema_error') and not c.get('superseded_by')]
+    scope_path = output / 'document_scope.json'
+    doc_domain = None
+    if scope_path.is_file():
+        try:
+            doc_domain = normalize_paper_domain(json.loads(scope_path.read_text(encoding='utf-8')).get('paper_domain'))
+        except Exception:
+            doc_domain = None
+    active_domains = sorted({
+        dom for c in valid
+        if (dom := (normalize_paper_domain(c.get('paper_domain')) or doc_domain))
+    })
+    if active_domains:
+        src_desc = '; '.join(
+            f"{d}: {', '.join((domain_metadata(d) or {}).get('allowed_sources', []))}"
+            for d in active_domains
+        )
+        emit('info', f'Closed domain ontology scope -> {src_desc}')
     closed_flags = {uses_entity_only_grounding(c) for c in valid}
     if len(closed_flags) > 1:
         raise ValueError('Cannot mix closed-relation claims and open-relation claims in one grounding run')
@@ -263,12 +499,20 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
         'definition_context_policy': DEFINITION_CONTEXT_POLICY if include_definitions else 'disabled',
         'definition_context_signature': definitions_signature, 'definition_file_sha256': source_file_hash,
         'cultivar_sources': sorted(cultivars.items()), 'abbreviations_version': ABBREVIATIONS_VERSION,
-        'abbreviation_definitions': glossary}
+        'abbreviation_definitions': glossary,
+        'paper_domains': active_domains}
+    if active_domains:
+        config_payload['domain_scope_profiles'] = [grounding_scope_profile(d) for d in active_domains]
+        config_payload['allowed_ontology_sources'] = {
+            d: sorted(allowed_ontology_sources(d) or ()) for d in active_domains
+        }
     if entity_only_run:
         config_payload.update({
             'predicate_set_version': CLOSED_PREDICATE_SET_VERSION,
             'predicate_whitelist_sha256': closed_predicate_whitelist_digest(),
         })
+        if enrich_entities:
+            config_payload['entity_enrichment_policy'] = 'all-entities-v2'
         if any(c.get('measured_comparison') for c in valid):
             config_payload['measured_observation_instructions'] = stable_hash(OBSERVATION_NOTE, 64)
     config = stable_hash(json.dumps(config_payload, sort_keys=True), 64)
@@ -277,6 +521,8 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
     previous_config = stable_hash(json.dumps(
         {**config_payload, 'consistency': PREVIOUS_CONSISTENCY_POLICY}, sort_keys=True), 64) if entity_only_run else None
     path = output / 'ontology_grounding.jsonl'
+    registry_enabled = entity_only_run and canonical_registry_path is not None
+    canonical_reg = CanonicalEntityRegistry.load(canonical_registry_path) if registry_enabled else None
     old = {r['candidate_id']: r for r in read_jsonl(path)}
     rows, pending = [], []
     groups = evidence_groups(valid, batch_size)
@@ -286,7 +532,9 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
             continue
         signature = claim_signature(candidate)
         previous = old.get(candidate['candidate_id'])
-        if (previous and previous.get('claim_signature') == signature and previous.get('catalog_signature') == catalog.signature
+        reg_version_ok = (not registry_enabled) or previous and previous.get('canonical_registry_version') == CANONICAL_REGISTRY_VERSION
+        if (previous and reg_version_ok
+                and previous.get('claim_signature') == signature and previous.get('catalog_signature') == catalog.signature
                 and previous.get('group_signature') == signatures[candidate['candidate_id']]
                 and (previous.get('config_signature') == config
                      or (previous_config and previous.get('config_signature') == previous_config
@@ -294,21 +542,221 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
             rows.append({**previous, 'config_signature': config})
         else:
             pending.append(candidate)
+    if canonical_reg is not None and rows:
+        reg_changed = False
+        for r in rows:
+            if r.get('scope') != 'in_scope' or any(w.get('role') for w in (r.get('mapping_review_warnings') or ())):
+                continue
+            c = r['original_claim']
+            c_exp = expand_claim_names(c, glossary)
+            dom = normalize_paper_domain(c.get('paper_domain')) or doc_domain
+            f_iri = c.get('proposed_relation_iri')
+            f_reqs = effective_property_restrictions(catalog, f_iri) if f_iri else None
+            for role in ('subject', 'object'):
+                req = f_reqs['domain' if role == 'subject' else 'range'] if f_reqs else ()
+                if canonical_reg.record(
+                    dom, c_exp[role], r['bindings'][role],
+                    inventory=inventory, catalog=catalog, document_key=output.name,
+                    required_ancestors=req, source_mention=c.get(role + '_source_mention') or c.get(role),
+                ):
+                    reg_changed = True
+        if reg_changed:
+            canonical_reg.save()
     emit('info', f'Ontology grounding: {len(rows)} compatible results reused; {len(pending)} claims pending')
     # Preserve old signatures until each replacement is durably completed.
     persisted = dict(old)
     pending_ids = {c['candidate_id'] for c in pending}
-    for group in groups:
-        if any(c['candidate_id'] in pending_ids for c in group):
-            pending_ids.update(c['candidate_id'] for c in group)
+    if not registry_enabled:
+        for group in groups:
+            if any(c['candidate_id'] in pending_ids for c in group):
+                pending_ids.update(c['candidate_id'] for c in group)
     rows = [r for r in rows if r['candidate_id'] not in pending_ids]
-    batches = [[c for c in group if c['candidate_id'] in pending_ids] for group in groups]
-    batches = [batch for batch in batches if batch]
     completed_rows = {r['candidate_id']: r for r in rows}
+    locked_bindings = {}
+    active_cards = {}
+    reused_claim_count = 0
+    llm_claim_count = 0
+    enriched_count = 0
+    card_cache_count = 0
+
+    def _collect_snippets(target_norm: str) -> list[str]:
+        snippets = []
+        seen_snips = set()
+        for c_row in valid:
+            c_exp = expand_claim_names(c_row, glossary)
+            if any(normalize_entity_label(c_exp[r]) == target_norm for r in ('subject', 'object')):
+                span = ' '.join(str(c_row.get('source_evidence_span') or '').split()).strip()
+                if span and span not in seen_snips:
+                    seen_snips.add(span)
+                    snippets.append(span)
+                if len(snippets) >= 3:
+                    break
+        return snippets
+
+    def _ensure_entity_card(dom: str | None, raw_mention: str, binding: dict | None = None) -> tuple[dict | None, bool]:
+        nonlocal enriched_count, card_cache_count
+        if canonical_reg is None:
+            return None, False
+        dom_key = dom or 'default'
+        norm_mention = normalize_entity_label(raw_mention)
+        if not norm_mention:
+            return None, False
+        card_key = (dom_key, norm_mention)
+        if card_key in active_cards:
+            card = active_cards[card_key]
+            if binding is not None and not isinstance(binding.get('entity_card'), dict):
+                binding['entity_card'] = deepcopy(card)
+            return card, False
+        if isinstance((binding or {}).get('entity_card'), dict):
+            card = deepcopy(binding['entity_card'])
+            active_cards[card_key] = card
+            card_cache_count += 1
+            return card, False
+        cached = canonical_reg.get_entity_card(dom, raw_mention)
+        if cached is not None:
+            active_cards[card_key] = cached
+            card_cache_count += 1
+            if binding is not None:
+                binding['entity_card'] = deepcopy(cached)
+            return cached, False
+        try:
+            card = enrich_entity(client, raw_mention, _collect_snippets(norm_mention), domain=dom)
+        except Exception as exc:
+            emit('warning', f"Entity enrichment skipped for '{raw_mention}': {exc}")
+            return None, False
+        canonical_reg.record_entity_card(dom, raw_mention, card, document_key=output.name)
+        active_cards[card_key] = card
+        enriched_count += 1
+        if binding is not None:
+            binding['entity_card'] = deepcopy(card)
+            entry_kind = binding.get('_registry_entry_kind')
+            reg_key = binding.get('registry_key')
+            if entry_kind and reg_key:
+                entry = canonical_reg.data.get(entry_kind, {}).get(reg_key)
+                if isinstance(entry, dict) and not isinstance(entry.get('entity_card'), dict):
+                    entry['entity_card'] = deepcopy(card)
+        return card, True
+
+    def _sync_skos_hidden_for_reused(candidate, binding, role):
+        entry_kind = binding.pop('_registry_entry_kind', None)
+        reg_key = binding.get('registry_key')
+        if canonical_reg is None or not entry_kind or not reg_key:
+            return
+        expanded = expand_claim_names(candidate, glossary)
+        for surface in (expanded.get(role), candidate.get(role), candidate.get(role + '_source_mention')):
+            if surface:
+                canonical_reg.add_hidden_label(entry_kind, reg_key, surface, document_key=output.name)
+        entry = canonical_reg.data.get(entry_kind, {}).get(reg_key)
+        if entry:
+            binding['skos_hidden_labels'] = list(entry.get('hiddenLabels') or ())
+
+    def _record_clean_findings(record):
+        if canonical_reg is None or record.get('scope') != 'in_scope':
+            return
+        cand = record['original_claim']
+        exp = expand_claim_names(cand, glossary)
+        dom = normalize_paper_domain(cand.get('paper_domain')) or doc_domain
+        f_iri = cand.get('proposed_relation_iri')
+        f_reqs = effective_property_restrictions(catalog, f_iri) if f_iri else None
+        warned = {w.get('role') for w in (record.get('mapping_review_warnings') or ())}
+        changed = False
+        for role in ('subject', 'object'):
+            b = record['bindings'][role]
+            dom_key = dom or 'default'
+            role_norm = normalize_entity_label(exp[role])
+            role_card = active_cards.get((dom_key, role_norm)) or canonical_reg.get_entity_card(dom, exp[role])
+            if isinstance(role_card, dict) and not isinstance(b.get('entity_card'), dict):
+                b['entity_card'] = deepcopy(role_card)
+            if role in warned or b.get('under_review') or has_incomplete_components(b):
+                continue
+            if b.get('mapping') not in {'exact', 'broader'} or not b.get('iri'):
+                continue
+            req = f_reqs['domain' if role == 'subject' else 'range'] if f_reqs else ()
+            entry = canonical_reg.record(
+                dom, exp[role], b,
+                inventory=inventory, catalog=catalog, document_key=output.name,
+                required_ancestors=req, source_mention=cand.get(role + '_source_mention') or cand.get(role),
+                entity_card=role_card,
+            )
+            if entry:
+                b['skos_pref_label'] = entry['prefLabel']
+                b['skos_alt_labels'] = list(entry.get('altLabels') or ())
+                b['skos_hidden_labels'] = list(entry.get('hiddenLabels') or ())
+                card = role_card if isinstance(role_card, dict) else entry.get('entity_card')
+                if isinstance(card, dict):
+                    b['entity_card'] = deepcopy(card)
+                changed = True
+        if changed:
+            canonical_reg.save()
+
+    def _build_registry_only_record(candidate, subj_binding, obj_binding, rel_binding):
+        document_key = output.name
+        abbr = relevant_definitions(expand_claim_names(candidate, glossary), glossary)
+        record = {
+            'candidate_id': candidate['candidate_id'],
+            'document_key': document_key,
+            'claim_signature': claim_signature(candidate),
+            'config_signature': config,
+            'group_signature': signatures[candidate['candidate_id']],
+            'grouping_policy': GROUPING_POLICY,
+            'group_size_limit': batch_size,
+            'input_signature': stable_hash(json.dumps({'registry_reuse': True, 'candidate_id': candidate['candidate_id'],
+                                                      'subject': subj_binding['iri'], 'object': obj_binding['iri']}, sort_keys=True), 64),
+            'extraction_warnings': extraction_warnings(candidate),
+            'catalog_signature': catalog.signature,
+            'scope_id': catalog.profile['id'],
+            'created_at': utc_now(),
+            'scope': 'in_scope',
+            'scope_reason': 'Reused verified canonical entity bindings from registry.',
+            'abbreviation_definitions': abbr,
+            'source_definition_context': deepcopy(source_definitions.get(candidate['candidate_id'], {})),
+            'definition_context_policy': DEFINITION_CONTEXT_POLICY if include_definitions else 'disabled',
+            'definition_context_signature': definitions_signature,
+            'definition_file_sha256': source_file_hash,
+            'bindings': {'subject': subj_binding, 'object': obj_binding, 'relation': rel_binding},
+            'original_claim': deepcopy(candidate),
+            'mapping_review': 'model_proposed',
+            'scientific_validation': 'not_assessed',
+            'policy': grounding_policy,
+            'model': model,
+            'thinking': thinking,
+            'classification_policy': CLASSIFICATION_POLICY,
+            'annotation_policy': ANNOTATION_POLICY,
+            'property_usage_policy': USAGE_POLICY,
+            'annotation_projection_policy': ANNOTATION_PROJECTION_POLICY,
+            'property_type_policy': PROPERTY_TYPE_POLICY,
+            'class_selection_policy': selection_policy,
+            'inventory_signature': inventory.signature if inventory else None,
+            'model_provenance': 'canonical_registry',
+            'provider_request_id': None,
+            'response_artifact': None,
+            'response_format': 'json',
+            'output_protocol': 'canonical-registry-reuse-v1',
+            'resolved_model': model,
+            'canonical_registry_reuse': True,
+            'canonical_registry_version': CANONICAL_REGISTRY_VERSION,
+        }
+        previous = old.get(candidate['candidate_id'])
+        if previous and previous.get('claim_signature') == record['claim_signature']:
+            if previous.get('extraction_review'):
+                record['extraction_review'] = deepcopy(previous['extraction_review'])
+                record['review_history'] = deepcopy(previous.get('review_history', []))
+        refresh_eligibility(record, catalog)
+        return record
+
+    def _endpoint_key(candidate, role):
+        expanded = expand_claim_names(candidate, glossary)
+        dom = normalize_paper_domain(candidate.get('paper_domain')) or doc_domain or 'default'
+        f_iri = candidate.get('proposed_relation_iri')
+        f_reqs = effective_property_restrictions(catalog, f_iri) if f_iri else None
+        req = f_reqs['domain' if role == 'subject' else 'range'] if f_reqs else ()
+        return (dom, normalize_entity_label(expanded[role]), required_bfo_bucket(req))
 
     def prepare_packet(batch, number, label):
         payload, check = request_packet(batch, catalog, glossary=glossary, source_definitions=source_definitions,
-                                        inventory=inventory, cultivars=cultivars)
+                                        inventory=inventory, cultivars=cultivars, default_paper_domain=doc_domain,
+                                        locked_bindings=locked_bindings if registry_enabled else None,
+                                        entity_cards=active_cards if (registry_enabled and enrich_entities) else None)
         schema = packet_schema(payload) if wire_format == 'json' else None
         system = (row_protocol.instructions(payload) if wire_format == 'tsv'
                   else (ENTITY_SYSTEM if payload.get('entity_only') else SYSTEM))
@@ -417,6 +865,18 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
                             if result.get('iri'):
                                 result['retrieved_term'] = concept
                                 result['verified_ancestor_iris'] = inventory.ancestors(catalog, iri)
+                    locked = locked_bindings.get((candidate['candidate_id'], role)) if registry_enabled else None
+                    if locked and locked.get('iri'):
+                        reused = deepcopy(locked)
+                        reused.pop('_registry_entry_kind', None)
+                        reused['occurrence_id'] = occurrence
+                        reused['entity_id'] = occurrence
+                        reused['candidate_iris'] = [term_iris[a] for a in candidate_aliases if a in term_iris] or [reused['iri']]
+                        reused['candidate_terms'] = (
+                            [payload['terms'][a] for a in candidate_aliases]
+                            if (inventory and candidate_aliases) else reused['candidate_terms']
+                        )
+                        result = reused
                 if inventory and role == 'relation':
                     relation_candidates = payload['claims'][claim_key]['relation_candidates']
                     result['candidate_iris'] = [relation_iris[a] for a in relation_candidates]
@@ -431,51 +891,8 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
                         result['model_proposal'] = {key: result[key] for key in ('mapping', 'iri', 'label', 'reason')}
                         result.update(mapping='unresolved', iri=None, label=None, canonical_iri=None, admission_reason=issue)
                 bindings[role] = result
-            if entity_packet and candidate.get('measured_comparison'):
-                bindings['relation'] = {
-                    'iri': None, 'label': None, 'canonical_iri': None, 'mapping': 'unresolved',
-                    'reason': 'Measured comparison retained as an observation.',
-                    'fixed_from_extraction': True,
-                }
-            elif entity_packet:
-                fixed_iri = candidate['proposed_relation_iri']
-                fixed_term = catalog.terms.get(fixed_iri, {})
-                allowed = fixed_term.get('allowed_mappings', ('exact', 'broader', 'unresolved'))
-                fixed_mapping = candidate.get('proposed_relation_mapping') or 'broader'
-                if fixed_mapping not in allowed:
-                    fixed_mapping = 'broader' if 'broader' in allowed else 'unresolved'
-                detail_loss = list(candidate.get('proposed_relation_detail_loss') or [])
-                rel_reason = (
-                    f"Fixed during closed-relation extraction ({candidate.get('predicate_alias') or ''}): "
-                    f"{fixed_term.get('label') or fixed_iri}"
-                    + (f" [omits: {', '.join(detail_loss)}]" if detail_loss else '.')
-                )
-                rel_binding = {
-                    'iri': fixed_iri,
-                    'label': fixed_term.get('label'),
-                    'canonical_iri': catalog.canonical_equivalent(fixed_iri),
-                    'mapping': fixed_mapping,
-                    'reason': rel_reason,
-                    'fixed_from_extraction': True,
-                    'predicate_alias': candidate.get('predicate_alias'),
-                    'predicate_set_version': candidate.get('predicate_set_version', CLOSED_PREDICATE_SET_VERSION),
-                    'candidate_iris': [fixed_iri],
-                    'candidate_terms': [{
-                        'iri': fixed_iri,
-                        'label': fixed_term.get('label'),
-                        'definition': fixed_term.get('definition', ''),
-                    }],
-                }
-                if fixed_mapping == 'unresolved':
-                    issue = f"Fixed property '{fixed_term.get('label') or fixed_iri}' permits only {list(allowed)}."
-                elif inventory is not None:
-                    issue = inventory.relation_issue(catalog, candidate, bindings, fixed_iri, fixed_mapping)
-                else:
-                    issue = _closed_relation_issue_no_inventory(catalog, candidate, bindings, fixed_iri, fixed_mapping)
-                if issue:
-                    rel_binding['under_review'] = True
-                    rel_binding['admission_reason'] = issue
-                bindings['relation'] = rel_binding
+            if entity_packet:
+                bindings['relation'] = _build_fixed_relation_binding(catalog, candidate, bindings, inventory)
             output_protocol = (
                 row_protocol.ENTITY_VERSION if (wire_format == 'tsv' and entity_packet)
                 else (row_protocol.VERSION if wire_format == 'tsv'
@@ -508,6 +925,8 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
                 'response_format': metrics.get('response_format'),
                 'output_protocol': output_protocol,
                 'resolved_model': metrics.get('resolved_model')}
+            if registry_enabled:
+                record['canonical_registry_version'] = CANONICAL_REGISTRY_VERSION
             for role in ('subject', 'object'):
                 components = bindings[role].get('components') or {}
                 if components.get('status') == 'held_bundled_organs':
@@ -522,6 +941,8 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
                     record['extraction_review'] = deepcopy(previous['extraction_review'])
                     record['review_history'] = deepcopy(previous.get('review_history', []))
             refresh_eligibility(record, catalog)
+            if registry_enabled:
+                _record_clean_findings(record)
             records.append(record)
         return flag_consistency(records)
 
@@ -534,7 +955,137 @@ def ground_claims(candidates, output, catalog, client, *, encoder=None, batch_si
             persisted[record['candidate_id']] = record
         save_rows(path, list(persisted.values()))
 
-    run_packets(packets(), assess, publish, workers, recover=recover)
+    if not registry_enabled:
+        batches = [[c for c in group if c['candidate_id'] in pending_ids] for group in groups]
+        batches = [batch for batch in batches if batch]
+        run_packets(packets(), assess, publish, workers, recover=recover)
+    else:
+        remaining = [c for c in valid if c['candidate_id'] in pending_ids]
+        wave_num = 0
+        while remaining:
+            check_cancelled()
+            wave_num += 1
+            reused_records = []
+            need_llm = []
+            for cand in remaining:
+                cid = cand['candidate_id']
+                subj_hit = _try_registry_binding(
+                    cand, 'subject', document_key=output.name, registry=canonical_reg,
+                    catalog=catalog, inventory=inventory, glossary=glossary,
+                    source_definitions=source_definitions, cultivars=cultivars,
+                    default_paper_domain=doc_domain,
+                )
+                obj_hit = _try_registry_binding(
+                    cand, 'object', document_key=output.name, registry=canonical_reg,
+                    catalog=catalog, inventory=inventory, glossary=glossary,
+                    source_definitions=source_definitions, cultivars=cultivars,
+                    default_paper_domain=doc_domain,
+                )
+                if subj_hit and obj_hit and not cand.get('measured_comparison'):
+                    rel_binding = _build_fixed_relation_binding(
+                        catalog, cand, {'subject': subj_hit, 'object': obj_hit}, inventory,
+                    )
+                    if not rel_binding.get('under_review'):
+                        if enrich_entities:
+                            cand_dom = normalize_paper_domain(cand.get('paper_domain')) or doc_domain
+                            cand_exp = expand_claim_names(cand, glossary)
+                            _ensure_entity_card(cand_dom, cand_exp['subject'], subj_hit)
+                            _ensure_entity_card(cand_dom, cand_exp['object'], obj_hit)
+                        _sync_skos_hidden_for_reused(cand, subj_hit, 'subject')
+                        _sync_skos_hidden_for_reused(cand, obj_hit, 'object')
+                        rec = _build_registry_only_record(cand, subj_hit, obj_hit, rel_binding)
+                        reused_records.append(rec)
+                        reused_claim_count += 1
+                        continue
+                need_llm.append((cand, subj_hit, obj_hit))
+
+            if reused_records:
+                canonical_reg.save()
+                publish(flag_consistency(reused_records))
+                emit('info', f'Entity registry reused canonical bindings for {len(reused_records)} claim(s) without LLM calls')
+
+            if not need_llm:
+                break
+
+            claimed_keys = set()
+            wave_claims = []
+            deferred_claims = []
+            locked_bindings.clear()
+            for cand, subj_hit, obj_hit in need_llm:
+                unseen = []
+                if not subj_hit:
+                    unseen.append(_endpoint_key(cand, 'subject'))
+                if not obj_hit:
+                    unseen.append(_endpoint_key(cand, 'object'))
+                if any(k in claimed_keys for k in unseen):
+                    deferred_claims.append(cand)
+                    continue
+                claimed_keys.update(unseen)
+                cand_dom = normalize_paper_domain(cand.get('paper_domain')) or doc_domain
+                cand_exp = expand_claim_names(cand, glossary)
+                if subj_hit:
+                    if enrich_entities:
+                        _ensure_entity_card(cand_dom, cand_exp['subject'], subj_hit)
+                    _sync_skos_hidden_for_reused(cand, subj_hit, 'subject')
+                    locked_bindings[(cand['candidate_id'], 'subject')] = subj_hit
+                if obj_hit:
+                    if enrich_entities:
+                        _ensure_entity_card(cand_dom, cand_exp['object'], obj_hit)
+                    _sync_skos_hidden_for_reused(cand, obj_hit, 'object')
+                    locked_bindings[(cand['candidate_id'], 'object')] = obj_hit
+                wave_claims.append(cand)
+
+            if not wave_claims:
+                # Defensive guard: always process at least one remaining claim.
+                first_cand, _, _ = need_llm[0]
+                wave_claims = [first_cand]
+                deferred_claims = [c for c, _, _ in need_llm[1:]]
+
+            if locked_bindings:
+                canonical_reg.save()
+
+            if enrich_entities:
+                unseen_mentions = {}
+                for cand in wave_claims:
+                    exp = expand_claim_names(cand, glossary)
+                    dom = normalize_paper_domain(cand.get('paper_domain')) or doc_domain
+                    dom_key = dom or 'default'
+                    for role in ('subject', 'object'):
+                        if (cand['candidate_id'], role) in locked_bindings:
+                            continue
+                        raw_mention = exp[role]
+                        norm_mention = normalize_entity_label(raw_mention)
+                        if not norm_mention:
+                            continue
+                        card_key = (dom_key, norm_mention)
+                        if card_key not in active_cards and card_key not in unseen_mentions:
+                            unseen_mentions[card_key] = (dom, raw_mention)
+
+                new_cards_saved = False
+                for _card_key, (dom, raw_mention) in unseen_mentions.items():
+                    check_cancelled()
+                    _, saved_new = _ensure_entity_card(dom, raw_mention)
+                    if saved_new:
+                        new_cards_saved = True
+                if new_cards_saved:
+                    canonical_reg.save()
+
+            wave_ids = {c['candidate_id'] for c in wave_claims}
+            batches = [[c for c in group if c['candidate_id'] in wave_ids] for group in groups]
+            batches = [batch for batch in batches if batch]
+            llm_claim_count += len(wave_claims)
+            emit('stage', f'Entity-first grounding wave {wave_num}: {len(wave_claims)} claim(s) via LLM, '
+                 f'{len(deferred_claims)} queued for deduplicated reuse')
+            run_packets(packets(), assess, publish, workers, recover=recover)
+            remaining = deferred_claims
+
+        reg_stats = canonical_reg.stats()
+        if enrich_entities:
+            emit('info', f'Guide Stage 2 enrichment: {enriched_count} newly profiled, '
+                 f'{card_cache_count} card cache hit(s)')
+        emit('info', f'Entity-first summary: {reused_claim_count} claim(s) reused from SKOS registry, '
+             f'{llm_claim_count} grounded via LLM ({reg_stats["exact_entities"]} exact entities, '
+             f'{reg_stats["broader_phrases"]} broader phrases in registry)')
     rows = [completed_rows[c['candidate_id']] for c in candidates if c['candidate_id'] in completed_rows]
     valid_ids = {c['candidate_id'] for c in candidates if not c.get('schema_error') and not c.get('superseded_by')}
     rows = [r for r in rows if r['candidate_id'] in valid_ids]

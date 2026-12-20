@@ -180,7 +180,9 @@ def _role_signals(claim, text):
                     and source_surface_mention(text[pass_m.end():], obj)):
                 yield ('possible_passive_role_reversal_failure',
                        'Passive source clause places patient before the passive verb and agent after by/with; forward property requires reversing passive roles.')
-        if _has_reversed_active_clause(text, subject, obj, claim.get('relation_trigger') or relation):
+        if not (bool(claim.get('paper_domain')) and alias == 'P7') and _has_reversed_active_clause(
+            text, subject, obj, claim.get('relation_trigger') or relation
+        ):
             yield ('possible_agent_role_reversal',
                    'Active clause order places object before the relation cue and subject after it; review agent and recipient roles.')
 
@@ -256,6 +258,40 @@ _CLOSED_HEDGE_RE = re.compile(r'\b(?:can|may|might|could|potentially|possibly|be
 _CLOSED_NEGATION_RE = re.compile(r"\b(?:no|not|never|cannot|(?:ca|could|did|does|was|were)n['’]t)\b", re.I)
 _CLOSED_POS_CUE_RE = re.compile(r'\b(?:increas\w*|improv\w*|enhanc\w*|elevat\w*|promot\w*|augment\w*|amplif\w*|stimulat\w*|positively|positive\s+effect|rose|ris\w*|more|additional)\b', re.I)
 _CLOSED_NEG_CUE_RE = re.compile(r'\b(?:decreas\w*|reduc\w*|declin\w*|diminish\w*|inhibit\w*|suppress\w*|lower\w*|lessen\w*|negatively|negative\s+effect|fell)\b', re.I)
+_EXPLICIT_CHANGE_ACTION_RE = re.compile(
+    r'\b(?:increas\w*|improv\w*|enhanc\w*|elevat\w*|promot\w*|accelerat\w*|boost\w*|'
+    r'decreas\w*|reduc\w*|declin\w*|diminish\w*|inhibit\w*|suppress\w*|lowered|lowering)\b',
+    re.I,
+)
+_DOMAIN_SIG_POS_RE = re.compile(r'\bsignificantly\s+(?:\([^)]+\)\s+)?higher\b', re.I)
+_DOMAIN_SIG_NEG_RE = re.compile(r'\bsignificantly\s+(?:\([^)]+\)\s+)?lower\b', re.I)
+_DOMAIN_POS_CUE_RE = re.compile(r'\b(?:accelerat\w*|boost\w*|strengthen\w*|ameliorat\w*)\b|\bsignificantly\s+(?:\([^)]+\)\s+)?higher\b', re.I)
+_DOMAIN_NEG_CUE_RE = re.compile(
+    r'\b(?:loss(?:es)?|lost|remov\w*|leach\w*|deplet\w*|degrad\w*|destroy\w*|'
+    r'eliminat\w*|attenuat\w*|mitigat\w*|alleviat\w*|blunt\w*|prevent\w*)\b|\bsignificantly\s+(?:\([^)]+\)\s+)?lower\b',
+    re.I,
+)
+_DOMAIN_STAT_EVIDENCE_RE = re.compile(
+    r'(?:\bp\s*[<≤=]\s*0?\.\d+|\b95%\s*ci\b|\bodds\s+ratio\b|\bhazard\s+ratio\b|'
+    r'\bmultivariate\b|\badjusted\b|\bregression\b|\b[bβ]\s*=)',
+    re.I,
+)
+_DOMAIN_EPI_ASSOC_RE = re.compile(
+    r'\b(?:had\s+(?:a\s+)?(?:significantly\s+)?(?:lower|higher|reduced|increased)|'
+    r'(?:lower|higher|reduced|increased)\s+(?:levels?|risk|odds|likelihood|prevalence|incidence|'
+    r'concentrations?|dbp|sbp|blood\s+pressure|cholesterol|triglycerides|ldl|hdl|glucose|bmi))\b',
+    re.I,
+)
+_DOMAIN_PROCESS_SUBJECT_CUE_RE = re.compile(
+    r'\b(?:nutrition\w*|formulat\w*|biofertiliz\w*|inoculant\w*|soak\w*|steam\w*|blanch\w*|peel\w*|roast\w*|diet\w*|'
+    r'microwav\w*|mutagen\w*|edit(?:ing|ed)?|substitut\w*|releas\w*|ferment\w*|'
+    r'burn\w*|fortif\w*|prepar\w*|incorporat\w*|germinat\w*|sprout\w*|malt\w*|parboil\w*|'
+    r'dehusk\w*|dehull\w*|decorticat\w*|polish\w*|compost\w*|manur\w*|liming|'
+    r'cool(?:ing|ed)?|heat(?:ing|ed)?|dry(?:ing)?|dehydrat\w*|freez\w*|chill\w*|'
+    r'grind\w*|mill\w*|extrud\w*|extrus\w*|wash\w*|rins\w*|chop\w*|slic\w*|cut(?:ting)?|'
+    r'gelatiniz\w*|retrograd\w*)\b',
+    re.I,
+)
 _CLOSED_CUE_PREFIX_RE = re.compile(
     r"\b(?:(?:can|may|might|could|cannot|(?:ca|could|did|does|was|were)n['’]t|"
     r'no|not|never|was|were|is|are|be|been|being|have|has|had|do|does|did|also|'
@@ -357,6 +393,7 @@ def _closed_relation_signals(claim, text):
     if trigger and not cue:
         return
     rel_text = f'{relation} {cue}'.strip()
+    has_domain = bool(claim.get('paper_domain'))
     subj = str(claim.get('subject') or '')
     obj = str(claim.get('object') or '')
     if _CLOSED_ANOVA_RE.search(rel_text) or (
@@ -373,9 +410,34 @@ def _closed_relation_signals(claim, text):
                'An observed change under a condition does not state that the condition caused the change.')
         return
     if _CLOSED_COMP_RE.search(rel_text):
-        yield ('possible_unsupported_closed_relation',
-               'Comparative wording between groups/levels is outside approved closed-relation predicates P1-P12.')
-        return
+        explicit_domain_change = (
+            has_domain
+            and alias in {'P1', 'P2', 'P11', 'P12'}
+            and bool(_EXPLICIT_CHANGE_ACTION_RE.search(cue or relation))
+            and (
+                (alias in {'P1', 'P11'} and (_CLOSED_POS_CUE_RE.search(cue or relation) or _DOMAIN_POS_CUE_RE.search(cue or relation)) and not _CLOSED_NEG_CUE_RE.search(rel_text))
+                or (alias in {'P2', 'P12'} and (_CLOSED_NEG_CUE_RE.search(cue or relation) or _DOMAIN_NEG_CUE_RE.search(cue or relation)) and not (_CLOSED_POS_CUE_RE.search(rel_text) or _DOMAIN_POS_CUE_RE.search(rel_text)))
+            )
+        )
+        domain_sig_change = (
+            has_domain
+            and alias in {'P1', 'P2'}
+            and bool(_PROCESS_SUBJECT_CUE_RE.search(subj) or _DOMAIN_PROCESS_SUBJECT_CUE_RE.search(subj))
+            and (
+                (alias == 'P1' and bool(_DOMAIN_SIG_POS_RE.search(cue or relation)) and not _CLOSED_NEG_CUE_RE.search(rel_text))
+                or (alias == 'P2' and bool(_DOMAIN_SIG_NEG_RE.search(cue or relation)) and not (_CLOSED_POS_CUE_RE.search(rel_text) or _DOMAIN_POS_CUE_RE.search(rel_text)))
+            )
+        )
+        domain_epi_assoc = (
+            has_domain
+            and alias == 'P5'
+            and bool(_DOMAIN_EPI_ASSOC_RE.search(cue or relation))
+            and bool(_DOMAIN_STAT_EVIDENCE_RE.search(text))
+        )
+        if not (explicit_domain_change or domain_sig_change or domain_epi_assoc):
+            yield ('possible_unsupported_closed_relation',
+                   'Comparative wording between groups/levels is outside approved closed-relation predicates P1-P12.')
+            return
     if _CLOSED_TREND_REL_RE.search(rel_text) or (
         alias in {'P1', 'P2', 'P3', 'P4', 'P10', 'P11', 'P12'} and _CLOSED_PARALLEL_TEXT_RE.search(text)
         and source_surface_mention(text, subj) and source_surface_mention(text, obj)
@@ -392,12 +454,18 @@ def _closed_relation_signals(claim, text):
         yield ('possible_unsupported_closed_relation',
                'Movement, uptake or buildup of existing material does not assert that the subject produced it.')
         return
-    if alias in {'P1', 'P11'} and (_CLOSED_NEG_CUE_RE.search(rel_text) or not _CLOSED_POS_CUE_RE.search(cue or relation)):
+    if alias in {'P1', 'P11'} and (
+        _CLOSED_NEG_CUE_RE.search(rel_text)
+        or not (_CLOSED_POS_CUE_RE.search(cue or relation) or (has_domain and _DOMAIN_POS_CUE_RE.search(cue or relation)))
+    ):
         lbl = 'positively regulates characteristic' if alias == 'P1' else 'positively regulates'
         yield ('possible_unsupported_closed_relation',
                f'{alias} ({lbl}) requires an unambiguous increase/positive cue.')
         return
-    if alias in {'P2', 'P12'} and (_CLOSED_POS_CUE_RE.search(rel_text) or not _CLOSED_NEG_CUE_RE.search(cue or relation)):
+    if alias in {'P2', 'P12'} and (
+        _CLOSED_POS_CUE_RE.search(rel_text)
+        or not (_CLOSED_NEG_CUE_RE.search(cue or relation) or (has_domain and _DOMAIN_NEG_CUE_RE.search(cue or relation)))
+    ):
         lbl = 'negatively regulates characteristic' if alias == 'P2' else 'negatively regulates'
         yield ('possible_unsupported_closed_relation',
                f'{alias} ({lbl}) requires an unambiguous decrease/negative cue.')
@@ -405,7 +473,8 @@ def _closed_relation_signals(claim, text):
     if (alias in _PROCESS_DOMAIN_ALIASES
             and claim.get('passive_role_reversal_verified') is not False
             and not _has_reversed_active_clause(text, subj, obj, trigger or relation)
-            and not _PROCESS_SUBJECT_CUE_RE.search(subj)):
+            and not _PROCESS_SUBJECT_CUE_RE.search(subj)
+            and not (has_domain and _DOMAIN_PROCESS_SUBJECT_CUE_RE.search(subj))):
         yield ('possible_non_process_subject',
                'The selected relation requires a process or experimental intervention in subject, but subject names a bare organism or material entity without an established intervention process.')
     if alias in {'P1', 'P2', 'P3', 'P4', 'P10', 'P11', 'P12'} and (not trigger or source_surface_mention(text, trigger)):
@@ -413,6 +482,13 @@ def _closed_relation_signals(claim, text):
         comp_m = _FINDING_COMPARATOR_RE.search(finding_text)
         if comp_m:
             comp_qual = str((claim.get('qualifiers') or {}).get('comparator') or '').strip()
+            if not comp_qual and has_domain:
+                fcn = claim.get('fcn_claim') or {}
+                comp_qual = ' '.join(
+                    str(fcn.get(k) or '').strip()
+                    for k in ('claim_condition', 'claim_effect', 'claim_property')
+                    if fcn.get(k)
+                ).strip()
             comp_tokens = [
                 tok.rstrip('.,;:)') for tok in comp_m.group(1).split()
                 if tok.rstrip('.,;:)') and tok.rstrip('.,;:)').casefold() not in _COMPARATOR_STOPWORDS and len(tok.rstrip('.,;:)')) >= 3
@@ -589,8 +665,12 @@ def extraction_warnings(claim):
     """Sentence-level review signals; no clause splitting and no automatic corrections."""
     warnings = []
     relation = str(claim.get('relation') or '')
-    kept = ' '.join(str(claim.get(k) or '') for k in ('subject', 'relation', 'object')) + ' ' + ' '.join(
-        str(v) for v in (claim.get('qualifiers') or {}).values() if v)
+    fcn_vals = ' '.join(str(v) for v in (claim.get('fcn_claim') or {}).values() if v)
+    kept = (
+        ' '.join(str(claim.get(k) or '') for k in ('subject', 'relation', 'object'))
+        + ' ' + ' '.join(str(v) for v in (claim.get('qualifiers') or {}).values() if v)
+        + (' ' + fcn_vals if fcn_vals else '')
+    )
     fragments = claim.get('source_evidence_target_fragments') or claim.get('source_evidence_fragments') \
         or [{'text': claim.get('source_evidence_span', '')}]
     def add(code, text, sentence):

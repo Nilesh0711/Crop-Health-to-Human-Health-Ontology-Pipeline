@@ -46,6 +46,8 @@ DISPLAY_CLAIM_KEYS = frozenset({
     'source_evidence_sentence_numbers',
     'source_evidence_section_heading',
     'claim_text',
+    'fcn_claim',
+    'paper_domain',
     'source_references',
     'source_validation',
 })
@@ -65,6 +67,14 @@ def _curie_id(iri: str) -> str:
         return f'NCBIGene:{tail}'
     if iri.startswith('https://swisslipids.org/rdf/') and '_' in tail:
         return tail.replace('_', ':', 1)
+    if iri.startswith('https://w3id.org/indian-soil-crop-health/') and '_' in tail:
+        return tail.replace('_', ':', 1)
+    if iri.startswith('http://opendata.inrae.fr/PO2/'):
+        return f'TFO:{tail}'
+    if iri.startswith('http://aims.fao.org/aos/agrovoc/'):
+        return f'AGROVOC:{tail}'
+    if iri.startswith('https://cropontology.org/rdf/'):
+        return tail
     return tail.replace('_', ':', 1) if '/obo/' in iri and '_' in tail else tail
 
 
@@ -315,7 +325,18 @@ def export_static_site(ontology, pdf_dir, output, *, include_pdfs: bool = False,
                 or any(definition_context_stale(row) for row in raw_assertions)
             )
             glossary = collect_definitions([r.get('original_claim', {}) for r in raw_assertions])
-            slim_assertions = [_slim_assertion(r, glossary) for r in raw_assertions]
+            reg_path = ontology / '.ontology_grounding' / 'entity_registry.json'
+            reg = None
+            if reg_path.is_file():
+                from backend.stages.ontology_grounding.canonical_registry import CanonicalEntityRegistry
+                reg = CanonicalEntityRegistry.load(reg_path)
+            from backend.shared.ontology_browser import _overlay_entity_metadata, _overlay_row_bindings
+            slim_assertions = []
+            for r in raw_assertions:
+                expanded = expand_claim_names(r.get('original_claim') or {}, glossary)
+                overlaid = _overlay_row_bindings(r, expanded, reg)
+                slim_assertions.append(_slim_assertion(overlaid, glossary))
+            exported_entities = [_overlay_entity_metadata(e, reg) for e in snap.get('entities', [])]
 
             try:
                 from backend.ontology.inventory import open_inventory
@@ -380,7 +401,7 @@ def export_static_site(ontology, pdf_dir, output, *, include_pdfs: bool = False,
             write('ontology-assertions.json', {'assertions': slim_assertions, 'stale': stale,
                                              'extraction_inventory': extraction_inventory(ontology)})
             write('ontology-entities.json', {
-                'entities': snap.get('entities', []),
+                'entities': exported_entities,
                 'counts': snap.get('counts', {}),
                 'stale': stale,
             })

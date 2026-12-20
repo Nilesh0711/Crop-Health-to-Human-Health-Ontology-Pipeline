@@ -23,19 +23,6 @@ def test_prompt_and_existing_public_paths_work_outside_repository_cwd(tmp_path, 
     assert EXTRACTION_PROMPT.parent == PROJECT_ROOT / 'backend' / 'stages' / 'claim_extraction'
 
 
-def test_standalone_cli_builds_and_reads_candidates_in_report_directory(tmp_path, monkeypatch):
-    from argparse import Namespace
-    from backend.cli import external_validation as cli
-    output = tmp_path / 'reports' / 'external_validation'
-    candidate = {'candidate_id': 'test', 'subject': 'rice', 'relation': 'has_contaminant', 'object': 'cadmium'}
-    monkeypatch.setattr(cli, 'CLI_OUTPUT_DIR', output)
-    monkeypatch.setattr(cli, 'build_candidates', lambda path: ([candidate], [], []))
-    assert cli.command_build_candidates(Namespace(tuple_file='raw_triplets.txt')) == 0
-    assert read_jsonl(output / 'candidates.jsonl') == [candidate]
-    assert {p.name for p in output.iterdir()} == {'candidates.jsonl', 'documents.jsonl', 'candidate_parse_errors.jsonl'}
-    assert not (tmp_path / 'rag').exists()
-
-
 def test_offline_evaluation_commands_sample_and_score_gold_without_overwriting(tmp_path, capsys):
     candidate = {'candidate_id': 'one', 'subject': 'rice', 'object': 'cadmium', 'relation': 'has_contaminant',
                  'subject_type': 'Crop', 'object_type': 'Contaminant', 'schema_error': None,

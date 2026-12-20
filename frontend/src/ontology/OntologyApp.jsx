@@ -2,15 +2,12 @@ import { useEffect, useState } from 'react'
 import { useData, Notice } from './useData.jsx'
 import TermBrowser from './TermBrowser.jsx'
 import MappingReview from './MappingReview.jsx'
-import Reasoning from './Reasoning.jsx'
 import Runs from './Runs.jsx'
 import Entities from './Entities.jsx'
-import Relations from './Relations.jsx'
-import Appendix from './Appendix.jsx'
 
 const views = [
-  ['browse', 'Ontology'], ['entities', 'Entity registry'], ['relations', 'Relation registry'],
-  ['review', 'Mapping review'], ['reasoning', 'Reasoning'], ['runs', 'Runs'], ['appendix', 'Appendix'],
+  ['browse', 'Ontology'], ['entities', 'Entity registry'],
+  ['review', 'All claims'], ['runs', 'Runs'],
 ]
 
 export default function OntologyApp() {
@@ -33,16 +30,13 @@ export default function OntologyApp() {
     window.history.replaceState(null, '', url)
   }, [selected, view])
   return <div className="ontology-app">
-    <header><div><h1>Reasoning with Food Knowledge Graphs</h1><p>Soil, potato phosphorus, dietary phosphate &amp; human health</p></div></header>
+    <header><div><h1>Reasoning with Food Knowledge Graphs</h1><p>Indian soil, potato composition &amp; processing, and human health</p></div></header>
     <nav aria-label="Application views">{views.map(([key, title]) =>
       <button key={key} className={view === key ? 'active' : ''} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{title}</button>)}</nav>
     <Notice error={status.error} />
     {view === 'browse' && <TermBrowser selected={selected} onSelect={select} revision={revision} status={status.data} />}
-    {view === 'entities' && <Entities revision={revision} />}
-    {view === 'relations' && <Relations revision={revision} />}
-    {view === 'review' && <MappingReview revision={revision} onRefresh={refresh} pdfs={papers.data || []} canReview={health.data?.capabilities?.execute === true} />}
-    {view === 'reasoning' && <Reasoning revision={revision} />}
-    {view === 'appendix' && <Appendix />}
+    {view === 'entities' && <Entities revision={revision} onTerm={select} />}
+    {view === 'review' && <MappingReview revision={revision} onRefresh={refresh} pdfs={papers.data || []} onTerm={select} canReview={health.data?.capabilities?.execute === true} />}
     {view === 'runs' && <Runs pdfs={papers.data || []} health={health.data} onRefresh={refresh}
       loading={papers.loading} error={papers.error || health.error} />}
   </div>

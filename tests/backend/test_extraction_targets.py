@@ -143,15 +143,22 @@ def test_blank_endpoints_and_predicates_are_schema_errors_not_truncation(field, 
         check_extraction_response({'claims': [item]}, EXTRACTION_RESPONSE_SCHEMA, [2])
 
 
+def _response(content, finish='stop'):
+    return {'content': content, 'finish_reason': finish,
+            'usage': {'prompt_tokens': 100, 'completion_tokens': 30,
+                      'completion_tokens_details': {'reasoning_tokens': 10}},
+            'provider_request_id': 'request-test', 'resolved_model': 'deepseek-v4.1-flash',
+            'response_format': 'json_object'}
+
+
 def test_empty_endpoint_recovery_preserves_source_and_reports_schema_error():
     import json
-    from tests.external.test_generation_budget import response
     bad = claim([2]); bad['object'] = ''
     good = claim([2])
     metrics = []
     client = OpenCodeClient(Settings(), task='extraction', on_request=metrics.append)
-    with patch.object(client._inference, 'chat', side_effect=[response(json.dumps({'claims': [bad]})),
-            response(json.dumps({'claims': [good]}))]) as call:
+    with patch.object(client._inference, 'chat', side_effect=[_response(json.dumps({'claims': [bad]})),
+            _response(json.dumps({'claims': [good]}))]) as call:
         answer = client.chat_json('Source rules', 'Original source text', json_schema=EXTRACTION_RESPONSE_SCHEMA,
             response_check=lambda result: check_extraction_response(result, EXTRACTION_RESPONSE_SCHEMA, [2]))
     assert answer == {'claims': [good]}
@@ -261,14 +268,13 @@ def test_primary_failure_marks_later_targets_not_started_instead_of_complete(tmp
 
 
 def test_real_response_recovery_keeps_target_guard_original_evidence_and_selected_model():
-    from tests.external.test_generation_budget import response
     import json
 
     client = OpenCodeClient(Settings(), task='extraction')
     outside = json.dumps({'claims': [{'evidence_sentence_numbers': [80]}]})
     inside = json.dumps({'claims': [{'evidence_sentence_numbers': [2]}]})
     schema = {'type': 'object', 'properties': {'claims': {'type': 'array'}}, 'required': ['claims']}
-    with patch.object(client._inference, 'chat', side_effect=[response(outside), response(inside)]) as call:
+    with patch.object(client._inference, 'chat', side_effect=[_response(outside), _response(inside)]) as call:
         answer = client.chat_json('Target rules', 'Exact original evidence', json_schema=schema,
                                   response_check=lambda value: check_target_evidence(value, [2, 3]))
     assert answer['claims'][0]['evidence_sentence_numbers'] == [2]

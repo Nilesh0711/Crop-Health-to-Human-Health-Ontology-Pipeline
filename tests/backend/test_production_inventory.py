@@ -272,7 +272,12 @@ def test_ontology_browser_serves_all_searchable_classes(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from threading import RLock
+    from backend.domain.paper_domains import active_core_ontology_sources
     from backend.shared.ontology_browser import create_router
+
+    inv = open_inventory()
+    assert inv.class_count() == 945758
+    assert inv.class_count(allowed_sources=active_core_ontology_sources()) == 300518
 
     workspace = SimpleNamespace(ONTOLOGY_DIR=tmp_path, _lock=RLock(), _jobs={},
                                 _pdf_path=lambda _: 'paper.pdf', _output_dir=lambda _: tmp_path)
@@ -280,27 +285,35 @@ def test_ontology_browser_serves_all_searchable_classes(tmp_path):
     app.include_router(create_router(workspace, read_only=True, snapshot_loader=lambda _p, d: d))
     with TestClient(app) as client:
         status = client.get('/api/ontology/status').json()
-        assert status['term_counts']['class'] == 945758
+        assert status['term_counts']['class'] == 300518
         assert status['class_source'] == 'searchable_inventory'
 
         found = client.get('/api/ontology/terms?kind=class&q=shoot+system+phosphorus+content').json()
         assert any(t['id'] == 'TO:0020114' for t in found['terms'])
 
-        curie_found = client.get('/api/ontology/terms?kind=class&q=PATO:0000033').json()
-        assert curie_found['terms'][0]['label'] == 'concentration of'
+        # Dropped/excluded ontologies (PATO, GO, NCBITaxon) do not appear in Ontology browser search
+        assert client.get('/api/ontology/terms?kind=class&q=PATO:0000033').json()['total'] == 0
+        assert client.get('/api/ontology/terms?kind=class&q=GO:0006793').json()['total'] == 0
+        assert client.get('/api/ontology/terms?kind=class&q=NCBITaxon:4113').json()['total'] == 0
+
+        # Active MONDO import CURIE lookup continues to work
+        hgnc = client.get('/api/ontology/terms?kind=class&q=HGNC:11019').json()
+        assert hgnc['terms'][0]['id'] == 'HGNC:11019'
+        assert hgnc['terms'][0]['label'] == 'SLC34A1'
 
         detail = client.get('/api/ontology/term?iri=http://purl.obolibrary.org/obo/TO_0020114').json()
         assert detail['label'] == 'shoot system phosphorus content'
         assert detail['lineage_paths'] and detail['lineage_paths'][0][-1]['iri'] == 'http://purl.obolibrary.org/obo/TO_0020114'
 
+        # Supporting ancestors from excluded sources still resolve via /api/ontology/term
+        pato_detail = client.get('/api/ontology/term?iri=http://purl.obolibrary.org/obo/PATO_0000033')
+        assert pato_detail.status_code == 200
+        assert pato_detail.json()['label'] == 'concentration of'
+
         browse = client.get('/api/ontology/terms?kind=class&limit=5').json()
-        assert browse['total'] == 945758
+        assert browse['total'] == 300518
         assert browse['terms'][0]['id'].startswith('BFO:')
         assert all(t['definition'] for t in browse['terms'])
-
-        hgnc = client.get('/api/ontology/terms?kind=class&q=HGNC:11019').json()
-        assert hgnc['terms'][0]['id'] == 'HGNC:11019'
-        assert hgnc['terms'][0]['label'] == 'SLC34A1'
 
 
 def test_rrf_fuse_combines_channels_and_preserves_order():

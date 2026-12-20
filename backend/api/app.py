@@ -6,6 +6,7 @@ import json
 import sys
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 # Re-export request contracts for existing integrations.
-from backend.api.contracts import ThinkingOptions, RunOptions, SourceReviewOptions
+from backend.api.contracts import BatchRunOptions, ThinkingOptions, RunOptions, SourceReviewOptions
 
 from backend.config.settings import ONTOLOGY_DIR, PDF_DIR, SCHEMA_VERSION, APPLICATION_VERSION, Settings
 from backend.config.paths import FRONTEND_DIST_DIR
@@ -50,6 +51,13 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 _jobs: dict[str, dict[str, Any]] = {}
 _lock = threading.RLock()
 _cancellations: dict[str, CancellationToken] = {}
+_batch: dict[str, Any] | None = None
+_BATCH_RETRY_DELAY_SECONDS = 5.0
+_DEFAULT_OPENCODE_CLIENT = OpenCodeClient
+_DEFAULT_OPENCODE_HEALTH_CHECK = OpenCodeClient.health_check
+_HEALTH_CACHE_TTL_SECONDS = 30.0
+_health_cache_lock = threading.RLock()
+_health_cache: dict[str, Any] = {'expires_at': 0.0, 'models': []}
 
 
 def _pdf_map() -> dict[str, Path]:
@@ -84,6 +92,18 @@ def _job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
     if isinstance(job.get('request_progress'), dict):
         snapshot['request_progress'] = display_log({'progress': job['request_progress']})['progress']
     return snapshot
+
+
+def _batch_active() -> bool:
+    with _lock:
+        return bool(_batch and _batch.get('status') in ACTIVE_STATUSES)
+
+
+def _batch_snapshot() -> dict[str, Any] | None:
+    with _lock:
+        if _batch is None:
+            return None
+        return {**_batch, 'items': [dict(item) for item in _batch.get('items', [])]}
 
 
 def _persist_job(job_id: str) -> None:
@@ -204,20 +224,45 @@ def _run_worker(job_id: str, options: RunOptions) -> None:
         _persist_job(job_id)
     try:
         check_cancelled()
-        label = ('Grounding saved claims and refreshing mapping views' if _jobs[job_id].get('action') in {'assemble_pathways', 'ground_claims'} else
-                 f"Starting {_jobs[job_id]['action']} for claim {_jobs[job_id]['candidate_id']} in {pdf.name}"
-                 if _jobs[job_id].get('action') else f"Starting pipeline for {pdf.name}")
-        if _jobs[job_id].get('resume'):
+        action = _jobs[job_id].get('action')
+        is_resume = bool(_jobs[job_id].get('resume'))
+        label = ('Grounding saved claims and refreshing mapping views' if action in {'assemble_pathways', 'ground_claims'} else
+                 f"Resuming full pipeline (extraction + grounding) from saved checkpoints for {pdf.name}" if action == 'run_full' and is_resume else
+                 f"Starting full pipeline (extraction + grounding) for {pdf.name}" if action == 'run_full' else
+                 f"Starting {action} for claim {_jobs[job_id]['candidate_id']} in {pdf.name}"
+                 if action else f"Starting pipeline for {pdf.name}")
+        if is_resume and action != 'run_full':
             label = f'Resuming pipeline from saved checkpoints for {pdf.name}'
         if _jobs[job_id].get('redo_external_validation'):
             label = f'Redoing external validation of all selected assembled pathways for {pdf.name}; saved extraction is retained'
         _emit(job_id, "stage", label)
-        if _jobs[job_id].get('action') in {'assemble_pathways', 'ground_claims'}:
+        if action in {'assemble_pathways', 'ground_claims'}:
             result = assemble_saved_pathways(ONTOLOGY_DIR, _output_dir(pdf), lambda level,message:_emit(job_id, level, message),
                                              thinking=options.thinking.model_dump())
-        elif _jobs[job_id].get('action'):
+        elif action == 'run_full':
+            result = run_pipeline(pdf, options.max_pages, options.articles_per_pathway,
+                                  lambda level, message: _emit(job_id, level, message),
+                                  claims_per_packet=options.claims_per_packet,
+                                  extraction_mode=options.extraction_mode,
+                                  extraction_target_words=options.extraction_target_words,
+                                  extraction_generation_budget=options.extraction_generation_budget,
+                                  thinking=options.thinking.model_dump(),
+                                  neighbor_max_pairs=options.neighbor_max_pairs,
+                                  resume=is_resume,
+                                  paper_domain=options.paper_domain)
+            check_cancelled()
+            extracted_count = int(result.get('extracted') or 0)
+            if extracted_count > 0 and MANUAL_GROUNDING_ENABLED:
+                _emit(job_id, 'stage', f'Extraction complete ({extracted_count} claims). Starting ontology grounding for {pdf.name}')
+                ground_result = assemble_saved_pathways(ONTOLOGY_DIR, _output_dir(pdf),
+                                                        lambda level, message: _emit(job_id, level, message),
+                                                        thinking=options.thinking.model_dump())
+                result = {**result, 'grounding': ground_result, 'run_status': ground_result.get('run_status', 'completed')}
+            elif extracted_count == 0:
+                _emit(job_id, 'info', f'Extraction finished with 0 claims for {pdf.name}; skipping grounding.')
+        elif action:
             result = run_claim_action(pdf, _output_dir(pdf), _jobs[job_id]['candidate_id'],
-                                      _jobs[job_id]['action'], options.articles_per_pathway,
+                                      action, options.articles_per_pathway,
                                       lambda level, message: _emit(job_id, level, message), thinking=options.thinking.model_dump(),
                                       neighbor_max_pairs=options.neighbor_max_pairs)
         else:
@@ -229,7 +274,8 @@ def _run_worker(job_id: str, options: RunOptions) -> None:
                                   extraction_generation_budget=options.extraction_generation_budget,
                                   thinking=options.thinking.model_dump(),
                                   neighbor_max_pairs=options.neighbor_max_pairs,
-                                  resume=bool(_jobs[job_id].get('resume')),
+                                  resume=is_resume,
+                                  paper_domain=options.paper_domain,
                                   **({'external_assessment_id': _jobs[job_id]['external_assessment_id']}
                                      if _jobs[job_id].get('external_assessment_id') else {}))
         with _lock:
@@ -273,10 +319,24 @@ def _run_worker(job_id: str, options: RunOptions) -> None:
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     settings = Settings()
-    try:
-        opencode_models = OpenCodeClient(settings).health_check().get("models", [])
-    except Exception:
-        opencode_models = []
+    use_cache = (
+        OpenCodeClient is _DEFAULT_OPENCODE_CLIENT
+        and getattr(OpenCodeClient, 'health_check', None) is _DEFAULT_OPENCODE_HEALTH_CHECK
+    )
+    opencode_models: list[str] | None = None
+    if use_cache:
+        with _health_cache_lock:
+            if time.monotonic() < _health_cache['expires_at']:
+                opencode_models = list(_health_cache['models'])
+    if opencode_models is None:
+        try:
+            opencode_models = OpenCodeClient(settings).health_check().get("models", [])
+            if use_cache:
+                with _health_cache_lock:
+                    _health_cache['models'] = list(opencode_models)
+                    _health_cache['expires_at'] = time.monotonic() + _HEALTH_CACHE_TTL_SECONDS
+        except Exception:
+            opencode_models = []
     def route_ready(model: str, task: str) -> bool:
         return model.split('#', 1)[0] in opencode_models
     ready = {task: route_ready(model, task) for task, model in settings.task_models.items()}
@@ -352,7 +412,8 @@ def health() -> dict[str, Any]:
                 "cross_encoder": {"name": settings.cross_encoder_model, "device": settings.cross_encoder_device},
 
             },
-            "pdf_count": len(_pdf_map())}
+            "pdf_count": len(_pdf_map()),
+            "batch": _batch_snapshot()}
 
 
 # Preserve the public Python facade used by the read-only exporter and integrations.
@@ -368,6 +429,10 @@ from backend.api.routes.runs import create_router as create_runs_router
 _runs_router, _runs_views = create_runs_router(sys.modules[__name__])
 app.include_router(_runs_router)
 start_run = _runs_views.start_run
+start_run_full = _runs_views.start_run_full
+start_batch_run = _runs_views.start_batch_run
+batch_status = _runs_views.batch_status
+stop_batch = _runs_views.stop_batch
 resume_run = _runs_views.resume_run
 redo_external_validation = _runs_views.redo_external_validation
 recovery_options = _runs_views.recovery_options

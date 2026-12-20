@@ -13,6 +13,93 @@ from backend.ontology.inventory_policy import DATABASE, FORMULAS, HASHES, SIGNAT
 
 
 _TREND_VERB = r'(?:increased|decreased|declined|rose|fell|diminished)'
+_STOP_CONNECTORS = frozenset({'a', 'an', 'the', 'of', 'in', 'with', 'for', 'from', 'to', 'by', 'under', 'on', 'at', 'and', 'or'})
+_WRAPPER_MODIFIERS = frozenset({
+    'liquid', 'solid', 'dry', 'dried', 'fresh', 'raw', 'cooked', 'boiled', 'baked', 'fried',
+    'roasted', 'steamed', 'leached', 'powdered', 'granulated', 'aqueous', 'soluble', 'insoluble',
+    'formulation', 'formulations', 'preparation', 'preparations', 'application', 'applications',
+    'treatment', 'treatments', 'administration', 'consumption', 'intake', 'ingestion',
+    'supplementation', 'containing', 'enriched', 'fortified', 'based', 'derived', 'total',
+    'relative', 'average', 'mean', 'overall', 'daily', 'high', 'low', 'increased', 'decreased',
+    'reduced', 'elevated', 'conventional', 'standard', 'commercial', 'traditional', 'combined',
+    'integrated', 'field', 'experimental', 'dietary',
+})
+
+
+_GENERIC_MEASURE_HEADS = frozenset({
+    'content', 'level', 'levels', 'concentration', 'rate', 'amount', 'value', 'values',
+    'index', 'status', 'activity', 'activities', 'quality', 'property', 'properties',
+    'ratio', 'effect', 'effects', 'response', 'responses',
+})
+
+
+def _core_phrase_queries(phrase: str, *, wants_process: bool = False, effective_kind: str = '') -> list[str]:
+    """Generate shorter core noun sub-queries for multi-word experimental phrases without hardcoding domain terms."""
+    cleaned = ' '.join(str(phrase or '').replace('–', '-').replace('—', '-').split()).strip()
+    if not cleaned:
+        return []
+    raw_tokens = [t for t in cleaned.split() if re.search(r'[a-z0-9]', t, re.I)]
+    norm_full = cleaned.casefold()
+    candidates = []
+
+    if not wants_process and len(raw_tokens) >= 2:
+        last_tok = raw_tokens[-1].strip(',.;:()').casefold()
+        if last_tok in {'concentration', 'level', 'levels'}:
+            inner_tokens = [
+                t for t in raw_tokens[:-1]
+                if t.casefold() not in _WRAPPER_MODIFIERS and t.casefold() not in _STOP_CONNECTORS
+            ]
+            if 1 <= len(inner_tokens) <= 4:
+                candidates.append(f"concentration of {' '.join(inner_tokens)}")
+                if len(inner_tokens) >= 2 and (
+                    len(inner_tokens) >= 3
+                    or inner_tokens[0].casefold() in {
+                        'potato', 'millet', 'rice', 'wheat', 'lentil', 'chickpea',
+                        'soybean', 'tuber', 'grain', 'seed', 'leaf', 'root', 'shoot', 'soil',
+                    }
+                ):
+                    candidates.append(f"concentration of {' '.join(inner_tokens[1:])}")
+
+    if len(raw_tokens) >= 3:
+        core_tokens = [
+            t for t in raw_tokens
+            if t.casefold() not in _WRAPPER_MODIFIERS and t.casefold() not in _STOP_CONNECTORS
+        ]
+        if 1 <= len(core_tokens) <= 4:
+            core_str = ' '.join(core_tokens)
+            if core_str.casefold() != norm_full:
+                candidates.append(core_str)
+
+        non_stop = [t for t in raw_tokens if t.casefold() not in _STOP_CONNECTORS]
+        if len(raw_tokens) >= 4 and len(non_stop) >= 2:
+            tail2_tokens = non_stop[-2:]
+            if not all(t.casefold() in _WRAPPER_MODIFIERS for t in tail2_tokens):
+                tail2 = ' '.join(tail2_tokens)
+                if tail2.casefold() != norm_full:
+                    candidates.append(tail2)
+
+        head_source = core_tokens if core_tokens else non_stop
+        if head_source:
+            head_tok = head_source[-1].strip(',.;:()')
+            if head_tok and re.search(r'[a-z]{3,}', head_tok, re.I):
+                if '-' in head_tok:
+                    head_tok = head_tok.rsplit('-', 1)[-1]
+                if wants_process or effective_kind == 'condition or exposure':
+                    candidates.append(f'{head_tok} exposure')
+                elif (head_tok.casefold() != norm_full and len(head_source) >= 2
+                      and head_tok.casefold() not in _GENERIC_MEASURE_HEADS):
+                    candidates.append(head_tok)
+
+    seen = {norm_full}
+    out = []
+    for cand in candidates:
+        c = ' '.join(cand.split()).strip()
+        if c and c.casefold() not in seen:
+            seen.add(c.casefold())
+            out.append(c)
+        if len(out) >= 4:
+            break
+    return out
 
 
 def _parallel_trend(claim):
@@ -119,6 +206,14 @@ class Inventory:
             return f'NCBIGene:{tail}'
         if iri.startswith('https://swisslipids.org/rdf/') and '_' in tail:
             return tail.replace('_', ':', 1)
+        if iri.startswith('https://w3id.org/indian-soil-crop-health/') and '_' in tail:
+            return tail.replace('_', ':', 1)
+        if iri.startswith('http://opendata.inrae.fr/PO2/'):
+            return f'TFO:{tail}'
+        if iri.startswith('http://aims.fao.org/aos/agrovoc/'):
+            return f'AGROVOC:{tail}'
+        if iri.startswith('https://cropontology.org/rdf/'):
+            return tail
         return tail.replace('_', ':', 1) if '/obo/' in iri and '_' in tail else tail
 
     def _format_browser_term(self, raw):
@@ -144,20 +239,56 @@ class Inventory:
             'canonical_iri': iri,
         }
 
-    def class_count(self):
-        if not hasattr(self, '_class_count'):
+    def class_count(self, *, allowed_sources=None):
+        if allowed_sources is None:
+            if not hasattr(self, '_class_count'):
+                with self.connection() as db:
+                    self._class_count = int(db.execute("SELECT COUNT(*) FROM terms_fts WHERE kind='class'").fetchone()[0])
+            return self._class_count
+        key = frozenset(allowed_sources)
+        if not key:
+            return 0
+        cache = getattr(self, '_filtered_class_counts', None)
+        if cache is None:
+            cache = {}
+            self._filtered_class_counts = cache
+        if key not in cache:
+            src_params = tuple(sorted(key))
+            placeholders = ','.join('?' for _ in src_params)
             with self.connection() as db:
-                self._class_count = int(db.execute("SELECT COUNT(*) FROM terms_fts WHERE kind='class'").fetchone()[0])
-        return self._class_count
-
-    def _primary_class_count(self):
-        if not hasattr(self, '_primary_obo_count'):
-            with self.connection() as db:
-                self._primary_obo_count = int(db.execute(
-                    "SELECT COUNT(*) FROM terms t JOIN terms_fts f USING (iri) "
-                    "WHERE f.kind='class' AND t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete"
+                cache[key] = int(db.execute(
+                    f"SELECT COUNT(*) FROM terms_fts WHERE kind='class' AND source IN ({placeholders})",
+                    src_params,
                 ).fetchone()[0])
-        return self._primary_obo_count
+        return cache[key]
+
+    def _primary_class_count(self, *, allowed_sources=None):
+        if allowed_sources is None:
+            if not hasattr(self, '_primary_obo_count'):
+                with self.connection() as db:
+                    self._primary_obo_count = int(db.execute(
+                        "SELECT COUNT(*) FROM terms t JOIN terms_fts f USING (iri) "
+                        "WHERE f.kind='class' AND t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete"
+                    ).fetchone()[0])
+            return self._primary_obo_count
+        key = frozenset(allowed_sources)
+        if not key:
+            return 0
+        cache = getattr(self, '_filtered_primary_counts', None)
+        if cache is None:
+            cache = {}
+            self._filtered_primary_counts = cache
+        if key not in cache:
+            src_params = tuple(sorted(key))
+            placeholders = ','.join('?' for _ in src_params)
+            with self.connection() as db:
+                cache[key] = int(db.execute(
+                    "SELECT COUNT(*) FROM terms t JOIN terms_fts f USING (iri) "
+                    "WHERE f.kind='class' AND t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' "
+                    f"AND NOT t.obsolete AND f.source IN ({placeholders})",
+                    src_params,
+                ).fetchone()[0])
+        return cache[key]
 
     def get_term(self, iri):
         if not iri:
@@ -212,47 +343,71 @@ class Inventory:
                 return []
             return walk(iri, 0, set())
 
-    def search_classes(self, query='', *, limit=50, offset=0):
+    def search_classes(self, query='', *, limit=50, offset=0, allowed_sources=None):
         needle = (query or '').strip()
+        allowed = frozenset(allowed_sources) if allowed_sources is not None else None
+        if allowed is not None and not allowed:
+            return {'terms': [], 'total': 0, 'offset': offset, 'limit': limit}
+        src_params = tuple(sorted(allowed)) if allowed is not None else ()
+        src_placeholders = ','.join('?' for _ in src_params)
+        src_clause_f = f" AND f.source IN ({src_placeholders})" if allowed is not None else ''
+        src_clause_bare = f" AND source IN ({src_placeholders})" if allowed is not None else ''
+
         with self.connection() as db:
             if not needle:
-                primary_total = self._primary_class_count()
+                primary_total = self._primary_class_count(allowed_sources=allowed)
                 if offset + limit <= primary_total:
-                    rows = db.execute(
-                        "SELECT t.info FROM terms t "
-                        "WHERE t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete "
-                        "LIMIT ? OFFSET ?",
-                        (limit, offset),
-                    ).fetchall()
+                    if allowed is not None:
+                        rows = db.execute(
+                            "SELECT t.info FROM terms t JOIN terms_fts f USING (iri) "
+                            "WHERE f.kind='class' AND t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' "
+                            f"AND NOT t.obsolete{src_clause_f} LIMIT ? OFFSET ?",
+                            (*src_params, limit, offset),
+                        ).fetchall()
+                    else:
+                        rows = db.execute(
+                            "SELECT t.info FROM terms t "
+                            "WHERE t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete "
+                            "LIMIT ? OFFSET ?",
+                            (limit, offset),
+                        ).fetchall()
                     terms = [self._format_browser_term(json.loads(r[0])) for r in rows
                              if json.loads(r[0]).get('kind', 'class') == 'class']
                 elif offset >= primary_total:
                     rem_offset = offset - primary_total
                     rows = db.execute(
                         "SELECT t.info FROM terms_fts f JOIN terms t USING (iri) "
-                        "WHERE f.kind='class' AND NOT (t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete) "
-                        "LIMIT ? OFFSET ?",
-                        (limit, rem_offset),
+                        "WHERE f.kind='class' AND NOT (t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete)"
+                        f"{src_clause_f} LIMIT ? OFFSET ?",
+                        (*src_params, limit, rem_offset),
                     ).fetchall()
                     terms = [self._format_browser_term(json.loads(r[0])) for r in rows]
                 else:
                     first_n = primary_total - offset
-                    rows_a = db.execute(
-                        "SELECT t.info FROM terms t "
-                        "WHERE t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete "
-                        "LIMIT ? OFFSET ?",
-                        (first_n, offset),
-                    ).fetchall()
+                    if allowed is not None:
+                        rows_a = db.execute(
+                            "SELECT t.info FROM terms t JOIN terms_fts f USING (iri) "
+                            "WHERE f.kind='class' AND t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' "
+                            f"AND NOT t.obsolete{src_clause_f} LIMIT ? OFFSET ?",
+                            (*src_params, first_n, offset),
+                        ).fetchall()
+                    else:
+                        rows_a = db.execute(
+                            "SELECT t.info FROM terms t "
+                            "WHERE t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete "
+                            "LIMIT ? OFFSET ?",
+                            (first_n, offset),
+                        ).fetchall()
                     rows_b = db.execute(
                         "SELECT t.info FROM terms_fts f JOIN terms t USING (iri) "
-                        "WHERE f.kind='class' AND NOT (t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete) "
-                        "LIMIT ? OFFSET 0",
-                        (limit - first_n,),
+                        "WHERE f.kind='class' AND NOT (t.priority=15 AND t.iri LIKE 'http://purl.obolibrary.org/obo/%' AND NOT t.obsolete)"
+                        f"{src_clause_f} LIMIT ? OFFSET 0",
+                        (*src_params, limit - first_n),
                     ).fetchall()
                     terms = ([self._format_browser_term(json.loads(r[0])) for r in rows_a
                               if json.loads(r[0]).get('kind', 'class') == 'class']
                              + [self._format_browser_term(json.loads(r[0])) for r in rows_b])
-                return {'terms': terms, 'total': self.class_count(), 'offset': offset, 'limit': limit}
+                return {'terms': terms, 'total': self.class_count(allowed_sources=allowed), 'offset': offset, 'limit': limit}
 
             direct_iris = []
             if needle.startswith(('http://', 'https://')):
@@ -274,7 +429,14 @@ class Inventory:
                     f'SELECT info FROM terms WHERE iri IN ({placeholders}) AND NOT obsolete',
                     direct_iris,
                 ).fetchall()
-                terms = [self._format_browser_term(json.loads(r[0])) for r in hits if json.loads(r[0]).get('kind', 'class') == 'class']
+                terms = []
+                for r in hits:
+                    parsed = json.loads(r[0])
+                    if parsed.get('kind', 'class') != 'class':
+                        continue
+                    if allowed is not None and parsed.get('source') not in allowed:
+                        continue
+                    terms.append(self._format_browser_term(parsed))
                 if terms:
                     return {'terms': terms[offset:offset + limit], 'total': len(terms), 'offset': offset, 'limit': limit}
 
@@ -283,15 +445,15 @@ class Inventory:
                 return {'terms': [], 'total': 0, 'offset': offset, 'limit': limit}
             fts_query = ' AND '.join(f'"{t}"*' for t in tokens)
             total = int(db.execute(
-                "SELECT COUNT(*) FROM terms_fts WHERE kind='class' AND terms_fts MATCH ?",
-                (fts_query,),
+                f"SELECT COUNT(*) FROM terms_fts WHERE kind='class' AND terms_fts MATCH ?{src_clause_bare}",
+                (fts_query, *src_params),
             ).fetchone()[0])
             rows = db.execute(
                 "SELECT t.info FROM terms_fts f JOIN terms t USING (iri) "
-                "WHERE f.kind='class' AND terms_fts MATCH ? "
+                f"WHERE f.kind='class' AND terms_fts MATCH ?{src_clause_f} "
                 "ORDER BY (lower(f.label) != ?), bm25(terms_fts, 10.0, 6.0, 1.0), f.label "
                 "LIMIT ? OFFSET ?",
-                (fts_query, needle.casefold(), limit, offset),
+                (fts_query, *src_params, needle.casefold(), limit, offset),
             ).fetchall()
             terms = [self._format_browser_term(json.loads(r[0])) for r in rows]
             return {'terms': terms, 'total': total, 'offset': offset, 'limit': limit}
@@ -335,8 +497,42 @@ class Inventory:
             anc.update((BFO_MATERIAL_ENTITY, BFO_INDEPENDENT_CONTINUANT, BFO_CONTINUANT))
         return tuple(sorted(anc))
 
+    def has_exact_label_match(self, phrase: str, *, allowed_sources=None) -> bool:
+        """Return True when the local SQLite inventory has an exact class label or exact synonym in allowed_sources."""
+        from backend.shared.text import normalize_entity_label
+
+        raw = str(phrase or '').strip()
+        if not raw:
+            return False
+        variants = [
+            ' '.join(re.findall(r'[a-z0-9]+', raw.casefold())),
+            ' '.join(re.findall(r'[a-z0-9]+', normalize_entity_label(raw))),
+        ]
+        keys = list(dict.fromkeys(v for v in variants if v))
+        if not keys:
+            return False
+        allowed_set = set(allowed_sources) if allowed_sources is not None else None
+        placeholders = ','.join('?' for _ in keys)
+        with self.connection() as db:
+            rows = db.execute(
+                f"SELECT t.info FROM names n JOIN terms t USING (iri) "
+                f"WHERE n.key IN ({placeholders}) AND n.weight IN (0, 1) AND NOT t.obsolete",
+                tuple(keys),
+            ).fetchall()
+        for (raw_info,) in rows:
+            term = json.loads(raw_info)
+            if term.get('deprecated') or term.get('kind', 'class') != 'class':
+                continue
+            src = term.get('source') or (term.get('sources') or [None])[0]
+            if allowed_set is not None and src not in allowed_set:
+                continue
+            return True
+        return False
+
     def candidates(self, reference, name, kind, evidence, definitions, *,
-                   cultivar=None, treatment_iris=(), treatment_source=None, methods_context='', required_ancestors=()):
+                   cultivar=None, treatment_iris=(), treatment_source=None, methods_context='',
+                   required_ancestors=(), allowed_sources=None, source_priority=None,
+                   enrichment_queries=None):
         from backend.evaluation.experimental_retrieval import (
             _expand_query_phrase,
             formula_lookup_candidates,
@@ -368,7 +564,7 @@ class Inventory:
             RRF_K,
             rrf_fuse,
         )
-        from backend.stages.ontology_grounding.shortlists import _stem_words
+        from backend.shared.text import stem_words as _stem_words
 
         treatment_definition = (treatment_source or {}).get('text', '')
         evidence_pool = ' '.join((evidence, methods_context, treatment_definition))
@@ -386,6 +582,13 @@ class Inventory:
                         name, evidence_pool, term, treatment_definition=treatment_definition)))
 
         deferred = set(reference.profile.get('deferred_classes', ())) if reference is not None else set()
+        allowed_source_set = frozenset(allowed_sources) if allowed_sources is not None else None
+
+        def source_allowed(term_dict, fallback_source=None):
+            if allowed_source_set is None:
+                return True
+            src = term_dict.get('source') or (term_dict.get('sources') or [None])[0] or fallback_source
+            return bool(src and src in allowed_source_set)
 
         def format_hit(iri, term, fallback_source=None, retrieval_channels=None):
             payload = (
@@ -454,16 +657,55 @@ class Inventory:
                         db, reference, 'bacteria', [evidence], definitions, limit=10)))
                     aux_channels.append(('fts5', 0.65, fts5_bm25_candidates(
                         db, 'bacteria', 'organism', definitions, limit=10)))
-            if (expanded_text.strip().casefold() == 'phosphorus'
-                    and not wants_process and not _ELEMENTAL_CONTEXT_RE.search(evidence_pool)):
-                # Bare nutritional "phosphorus" is withheld from elemental CHEBI:28659; include dietary phosphorus (CDNO:0000018).
+            _DIETARY_MINERALS = {
+                'phosphorus': 'phosphorus',
+                'iron': 'iron',
+                'non-heme iron': 'iron',
+                'heme iron': 'iron',
+                'zinc': 'zinc',
+                'calcium': 'calcium',
+                'potassium': 'potassium',
+                'magnesium': 'magnesium',
+                'sodium': 'sodium',
+                'copper': 'copper',
+                'manganese': 'manganese',
+                'selenium': 'selenium',
+                'iodine': 'iodine',
+            }
+            base_mineral = _DIETARY_MINERALS.get(expanded_text.strip().casefold())
+            if base_mineral and not wants_process and not _ELEMENTAL_CONTEXT_RE.search(evidence_pool):
+                # Bare nutritional minerals are withheld from elemental CHEBI atoms; include CDNO dietary mineral classes.
+                dietary_query = f'dietary {base_mineral}'
                 aux_channels.append(('lexical', 0.90, endpoint_candidates(
-                    db, reference, 'dietary phosphorus', [evidence], definitions, limit=8)))
+                    db, reference, dietary_query, [evidence], definitions, limit=8)))
                 aux_channels.append(('fts5', 0.70, fts5_bm25_candidates(
-                    db, 'dietary phosphorus', 'chemical', definitions, limit=8)))
+                    db, dietary_query, 'chemical', definitions, limit=8)))
                 if sem is not None:
                     aux_channels.append(('dense_bge', 1.50, sem.search(
-                        'dietary phosphorus', kind='chemical', limit=8, min_score=0.52)))
+                        dietary_query, kind='chemical', limit=8, min_score=0.52)))
+            for sub_query in _core_phrase_queries(
+                expanded_text,
+                wants_process=wants_process,
+                effective_kind=effective_kind,
+            ):
+                aux_channels.append(('core_lexical', 0.65, endpoint_candidates(
+                    db, reference, sub_query, [evidence], definitions, limit=12)))
+                aux_channels.append(('core_fts5', 0.55, fts5_bm25_candidates(
+                    db, sub_query, effective_kind, definitions, limit=12)))
+                if sem is not None:
+                    aux_channels.append(('core_dense_bge', 1.15, sem.search(
+                        sub_query, definitions=definitions, kind=effective_kind, limit=10, min_score=0.52)))
+            for eq in (enrichment_queries or ()):
+                eq_clean = ' '.join(str(eq or '').split()).strip()
+                if not eq_clean:
+                    continue
+                aux_channels.append(('enrichment_lexical', 0.85, endpoint_candidates(
+                    db, reference, eq_clean, [evidence], definitions, limit=12)))
+                aux_channels.append(('enrichment_fts5', 0.70, fts5_bm25_candidates(
+                    db, eq_clean, effective_kind, definitions, limit=12)))
+                if sem is not None:
+                    aux_channels.append(('enrichment_dense_bge', 1.35, sem.search(
+                        eq_clean, definitions=definitions, kind=effective_kind, limit=10, min_score=0.52)))
 
             if effective_kind == 'condition or exposure':
                 source_multipliers = {'chebi.owl.gz': 0.65, 'ncbitaxon.owl.gz': 0.65}
@@ -501,6 +743,8 @@ class Inventory:
                 row = db.execute('SELECT info FROM terms WHERE iri=? AND NOT obsolete', (iri,)).fetchone()
                 term = json.loads(row[0]) if row else (reference.terms.get(iri, {}) if reference is not None else {})
                 if not term or term.get('deprecated') or term.get('kind', 'class') != 'class':
+                    continue
+                if not source_allowed(term, hit.get('class_source')):
                     continue
                 retrieved_term = term | {'iri': iri}
                 retrieved.append(retrieved_term)
@@ -540,6 +784,8 @@ class Inventory:
                     row = db.execute('SELECT info FROM terms WHERE iri=? AND NOT obsolete', (fb_iri,)).fetchone()
                     term = json.loads(row[0]) if row else (reference.terms.get(fb_iri, {}) if reference is not None else {})
                     if not term or term.get('deprecated') or term.get('kind', 'class') != 'class':
+                        continue
+                    if not source_allowed(term, fb.get('class_source')):
                         continue
                     if conflicts(term | {'iri': fb_iri}):
                         continue
@@ -608,6 +854,8 @@ class Inventory:
                 s_term = fetch_db_term(s_iri)
                 if not s_term or s_term.get('deprecated') or s_term.get('kind', 'class') != 'class':
                     continue
+                if not source_allowed(s_term, s_hit.get('class_source')):
+                    continue
                 s_score = max(child_scores.get(s_iri, 0.0), 1.60 / (RRF_K + 1 + dense_idx))
                 collect_parents(s_term | {'iri': s_iri}, s_score)
 
@@ -624,13 +872,24 @@ class Inventory:
                 term = json.loads(row[0]) if row else (reference.terms.get(iri, {}) if reference is not None else {})
                 if not term or term.get('deprecated') or term.get('kind', 'class') != 'class':
                     continue
+                if not source_allowed(term):
+                    continue
                 if conflicts(term | {'iri': iri}):
                     continue
                 rrf_scores[iri] = parent_scores.get(iri, parent_floor)
                 result.append(format_hit(iri, term, retrieval_channels={'sqlite_parent': 1} if iri in parent_set else {'anchor': 1}))
                 accepted.add(iri)
 
+            from backend.shared.text import normalize_entity_label
+
             contextual = set(preferred) | set(treatment_iris) | formula_iris
+            priority_list = list(source_priority or ())
+            enrich_canon = (
+                ' '.join(str(enrichment_queries[0]).split()).strip().casefold()
+                if enrichment_queries else ''
+            )
+            norm_expanded = {normalize_entity_label(v) for v in expanded_set if v}
+            norm_enrich_canon = normalize_entity_label(enrich_canon) if enrich_canon else ''
 
             def rank(term):
                 iri = term['iri']
@@ -639,20 +898,44 @@ class Inventory:
                 else:
                     score = rrf_scores.get(iri, 0.0)
                     label_low = (term.get('label') or '').strip().casefold()
+                    label_base = re.sub(r'\s*\([^)]*\)\s*$', '', label_low).strip()
+                    norm_label = normalize_entity_label(label_low)
+                    norm_label_base = normalize_entity_label(label_base)
                     syn_lows = {
                         re.sub(r'\s*\((?:exact|narrow|broad|related)\)\s*$', '', s.strip().casefold())
                         for s in term.get('exact_synonyms', ()) if s
                     }
-                    if label_low in expanded_set:
-                        score += 0.050
-                    elif syn_lows & expanded_set:
-                        score += 0.025
+                    norm_syns = {normalize_entity_label(s) for s in syn_lows if s}
+                    if label_low in expanded_set or (norm_label and norm_label in norm_expanded):
+                        score += 0.085
+                    elif (
+                        label_base in expanded_set
+                        or (norm_label_base and norm_label_base in norm_expanded)
+                        or (syn_lows & expanded_set)
+                        or (norm_syns & norm_expanded)
+                    ):
+                        score += 0.055
+                    elif enrich_canon and (
+                        label_low == enrich_canon
+                        or (norm_enrich_canon and norm_label == norm_enrich_canon)
+                    ):
+                        score += 0.022
                     prefix = iri.rsplit('/', 1)[-1].partition('_')[0]
                     lbl_stems = _stem_words(term.get('label', ''))
                     if ((iri in parent_set or prefix in {'PATO', 'TO', 'CMO', 'OBA'}
                             or (prefix == 'GO' and effective_kind != 'condition or exposure'))
                             and lbl_stems and lbl_stems <= query):
                         score += 0.036 if prefix in {'PATO', 'CMO', 'OBA'} else (0.022 if prefix == 'GO' else 0.016)
+                    if priority_list and score > 0:
+                        src = term.get('source')
+                        if src in priority_list:
+                            idx = priority_list.index(src)
+                            if idx == 0:
+                                score += 0.008
+                            elif idx == 1:
+                                score += 0.005
+                            elif idx == 2:
+                                score += 0.002
                 if req_anc and reference is not None and score > 0 and req_anc <= set(self.lineage(reference, iri)):
                     score += 0.012
                 return score

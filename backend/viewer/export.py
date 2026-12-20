@@ -67,7 +67,7 @@ def check_source_files(inventory):
         if path.suffix == '.json':
             json.loads(path.read_text(encoding='utf-8'))
         elif path.suffix == '.jsonl':
-            for line in path.read_text(encoding='utf-8').splitlines():
+            for line in path.read_text(encoding='utf-8').split('\n'):
                 if line.strip() and not isinstance(json.loads(line), dict):
                     raise ValueError(f'Expected a JSONL object in {path.name}')
 

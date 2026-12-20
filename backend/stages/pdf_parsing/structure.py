@@ -3,30 +3,43 @@
 Bookmarks are preferred to text guesses. Without bookmarks, only explicit
 chapter headings resume extraction after references; uncertainty is reported.
 """
+from collections import Counter
+from pathlib import Path
 import re
 import unicodedata
-from collections import Counter
 
 from backend.shared.text_structure import REFERENCE_HEADING_TEXT
+from backend.stages.pdf_parsing.docling_parser import DOCLING_PARSING_POLICY, extract_docling_pages
 from backend.stages.pdf_parsing.layout import page_text, PARSING_POLICY
 
 REFERENCES = re.compile(rf'^\s*(?:\d+(?:\.\d+)*\.?\s+)?{REFERENCE_HEADING_TEXT}\s*$', re.I)
 CHAPTER = re.compile(r'^\s*chapter\s+(?:\d+|[IVX]+)\b', re.I)
 
 
-def inspect_pdf(reader, max_pages=0, parsing_policy=PARSING_POLICY):
+def inspect_pdf(reader, max_pages=0, parsing_policy=PARSING_POLICY, pdf_path=None):
     total = len(reader.pages)
     limit = min(total, max_pages) if max_pages else total
     texts, errors, layouts = [], {}, []
-    for index in range(total):
+    docling_error = None
+    if parsing_policy == DOCLING_PARSING_POLICY and pdf_path is not None and Path(pdf_path).is_file():
         try:
-            text, layout = page_text(reader.pages[index],parsing_policy)
-            texts.append(unicodedata.normalize('NFKC',text))
-            layouts.append(layout)
+            d_texts, d_layouts = extract_docling_pages(Path(pdf_path), max_pages=max_pages)
+            if len(d_texts) == total:
+                texts, layouts = d_texts, d_layouts
         except Exception as exc:
-            texts.append('')
-            layouts.append({'method':'unavailable','text_preserved':False})
-            errors[index + 1] = type(exc).__name__
+            docling_error = f'docling_fallback:{type(exc).__name__}'
+    if not texts:
+        for index in range(total):
+            try:
+                text, layout = page_text(reader.pages[index], parsing_policy)
+                if docling_error:
+                    layout = {**layout, 'fallback_reason': docling_error}
+                texts.append(unicodedata.normalize('NFKC', text))
+                layouts.append(layout)
+            except Exception as exc:
+                texts.append('')
+                layouts.append({'method': 'unavailable', 'text_preserved': False})
+                errors[index + 1] = type(exc).__name__
     counts = Counter(line.strip() for text in texts for line in set(text.splitlines()) if line.strip())
     repeated = {line for line, count in counts.items() if count >= max(3, total // 5)
                 and len(line) < 160 and (not line.endswith('.') or 'copyright' in line.lower())}

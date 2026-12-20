@@ -307,6 +307,80 @@ CORE_PATHWAY_HINT_RE = re.compile(
     r'\b(?:nutrient\w*|nutrit\w*|contamin\w*|mycotoxin\w*|toxin\w*|exposure|intake|ingestion|'
     r'bioavailab\w*|food safety|human health)\b', re.IGNORECASE)
 
+FCN_CLAIM_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "Streamlined 11-field FCN structured claim grammar adapted for Soil -> Potato Composition/Processing -> Human Health.",
+    "properties": {
+        "claim_normalized": {"type": "string", "description": "Minimal lowercase '<subject> <verb_phrase>' statement with statistics, mechanisms, cultivars, doses, and conditions removed."},
+        "claim_property": {"type": "string", "description": "Intrinsic composition or characteristic of the subject, or '' when only an effect is asserted."},
+        "claim_effect": {"type": "string", "description": "Concise action or outcome caused by the subject, or '' when only composition is asserted."},
+        "claim_effect_type": {"type": "string", "description": "Dominant effect category (agronomy, soil, processing, nutrition, metabolism, cardiovascular, renal, digestion, inflammation, weight, mental, health), or '' when claim_effect is empty."},
+        "claim_mechanism": {"type": "string", "description": "Stated biological or chemical pathway starting with by/via/through, else ''."},
+        "claim_condition": {"type": "string", "description": "Dose, soil/cooking regime, comparator, or experimental condition (no bare quantifiers or meta-study phrases like 'present study'), else ''."},
+        "cultivar_or_variety": {"type": "string", "description": "Explicitly named crop cultivar, potato variety, landrace, or accession (e.g. 'Kufri Pukhraj', 'Badami aloo', 'Russet Burbank'), else ''."},
+        "quantitative_value": {"type": "string", "description": "Explicit magnitude, concentration, percentage, or measurement with unit/basis (e.g. '25% reduction', '209 mg/100 g dry weight'), else ''."},
+        "geographic_context": {"type": "string", "description": "Explicit country, state, or region mentioned in text, else ''."},
+        "temporal_context": {"type": "string", "description": "Explicit time period, crop season, or trial duration affecting the claim, else ''."},
+        "community_context": {"type": "string", "description": "Explicit human population subgroup if not already stated in claim_condition, else ''."},
+    },
+    "required": [
+        "claim_normalized",
+        "claim_property",
+        "claim_effect",
+    ],
+}
+
+
+_BARE_QUANTIFIER_CONDITION_RE = re.compile(
+    r'^(?:many|several|most|some|various|all|numerous|few|certain|other|'
+    r'present study|in this study|this study|current study|in the present study|'
+    r'reported value|reported values|this paper|present work|present investigation)$',
+    re.I,
+)
+
+
+def strip_bare_quantifier_condition(value: object) -> str:
+    text = ' '.join(str(value or '').split())
+    return '' if _BARE_QUANTIFIER_CONDITION_RE.fullmatch(text) else text
+
+
+def normalize_fcn_claim(raw_fcn: dict | None, candidate: dict | None = None) -> dict[str, str] | None:
+    """Normalize an 11-field FCN claim block and guard against omitted subject prefixes."""
+    if not isinstance(raw_fcn, dict):
+        return None
+    subj = ' '.join(str((candidate or {}).get('subject') or raw_fcn.get('claim_subject') or '').split()).casefold()
+    prop = ' '.join(str(raw_fcn.get('claim_property') or '').split())
+    eff = ' '.join(str(raw_fcn.get('claim_effect') or '').split())
+    norm = ' '.join(str(raw_fcn.get('claim_normalized') or '').split()).casefold()
+    if not norm and subj:
+        tail = (eff or prop).casefold()
+        norm = f'{subj} {tail}'.strip() if tail else ''
+    elif norm and subj and not re.search(rf'\b{re.escape(subj)}\b', norm):
+        # Prevent subject-omission drift without doubling subjects already present (e.g. "boiled potato").
+        norm = f'{subj} {norm}'.strip()
+    cond = strip_bare_quantifier_condition(raw_fcn.get('claim_condition'))
+    comm = ' '.join(str(raw_fcn.get('community_context') or '').split())
+    cultivar = ' '.join(str(raw_fcn.get('cultivar_or_variety') or '').split())
+    quant = ' '.join(str(raw_fcn.get('quantitative_value') or '').split())
+    if cond and comm and cond.casefold() == comm.casefold():
+        cond = ''
+    if cond and cultivar and cond.casefold() == cultivar.casefold():
+        cond = ''
+    return {
+        'claim_normalized': norm,
+        'claim_property': prop,
+        'claim_effect': eff,
+        'claim_effect_type': '' if not eff else ' '.join(str(raw_fcn.get('claim_effect_type') or '').split()).casefold(),
+        'claim_mechanism': ' '.join(str(raw_fcn.get('claim_mechanism') or '').split()),
+        'claim_condition': cond,
+        'cultivar_or_variety': cultivar,
+        'quantitative_value': quant,
+        'geographic_context': ' '.join(str(raw_fcn.get('geographic_context') or '').split()),
+        'temporal_context': ' '.join(str(raw_fcn.get('temporal_context') or '').split()),
+        'community_context': comm,
+    }
+
 
 EXTRACTION_RESPONSE_SCHEMA = {
     "type": "object",
@@ -353,6 +427,7 @@ EXTRACTION_RESPONSE_SCHEMA = {
                     },
                     "subject_type": {"type": "string", "description": "Optional provisional hint; never a final ontology identity."},
                     "object_type": {"type": "string", "description": "Optional provisional hint; never a final ontology identity."},
+                    "fcn_claim": FCN_CLAIM_SCHEMA,
                 },
                 "required": ["subject", "object", "relation", "qualifiers", "evidence_sentence_ids"],
                 "additionalProperties": False,
@@ -412,6 +487,32 @@ def closed_extraction_response_schema() -> dict:
 
 
 CLOSED_EXTRACTION_RESPONSE_SCHEMA = closed_extraction_response_schema()
+
+
+def domain_closed_extraction_response_schema() -> dict:
+    """Closed-relation extraction schema for domain runs using unified FCN grammar without qualifiers."""
+    schema = deepcopy(CLOSED_EXTRACTION_RESPONSE_SCHEMA)
+    item = schema['properties']['claims']['items']
+    item['properties']['subject']['description'] = (
+        'One atomic source-worded process, intervention, entity, or characteristic in the forward subject role of '
+        'predicate_alias (process/intervention first for P1-P2, P8-P9, and P11-P12; cause/exposure/factor first for '
+        'P3-P4 and P10; whole first for P7). Never use a bare organism/species or cultivar name as the subject of '
+        'P1, P2, P11, or P12; keep cultivars in fcn_claim.cultivar_or_variety and doses/conditions in fcn_claim.claim_condition.'
+    )
+    item['properties']['object']['description'] = (
+        'One atomic canonical entity, process, condition, or characteristic in the forward object role of '
+        'predicate_alias (characteristic for P1-P2; biological process for P11-P12; disease or abnormal condition '
+        'for P10). Split coordinated traits/organs into separate claims, put measurements in '
+        'fcn_claim.quantitative_value, and keep comparators inside fcn_claim.claim_condition.'
+    )
+    del item['properties']['qualifiers']
+    item['required'] = [
+        'subject', 'object', 'predicate_alias', 'relation_anchor', 'evidence_sentence_ids', 'fcn_claim',
+    ]
+    return schema
+
+
+DOMAIN_CLOSED_EXTRACTION_RESPONSE_SCHEMA = domain_closed_extraction_response_schema()
 
 
 def uses_entity_only_grounding(claim):

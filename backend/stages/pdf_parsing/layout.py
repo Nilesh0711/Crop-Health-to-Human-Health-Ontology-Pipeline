@@ -3,7 +3,8 @@ from collections import Counter
 import re
 
 
-PARSING_POLICY = 'column-aware-text-v3'
+PARSING_POLICY = 'docling-v1'
+PYPDF_PARSING_POLICY = 'column-aware-text-v3'
 PREVIOUS_PARSING_POLICY = 'column-aware-text-v2'  # no symbol-font repair; kept only to read old artifacts
 LEGACY_PARSING_POLICY = 'plain-text-v1'
 MICRO_SIGN = '\u00b5'
@@ -74,10 +75,10 @@ def page_text(page, policy=PARSING_POLICY):
     diagnostic = {'method':'plain','columns_detected':False,'text_preserved':True}
     if policy == LEGACY_PARSING_POLICY:
         return plain, diagnostic
-    if policy not in (PARSING_POLICY, PREVIOUS_PARSING_POLICY):
+    if policy not in (PARSING_POLICY, PYPDF_PARSING_POLICY, PREVIOUS_PARSING_POLICY):
         raise ValueError('Unknown PDF parsing policy')
     flagged = set()
-    if policy == PARSING_POLICY:
+    if policy in (PARSING_POLICY, PYPDF_PARSING_POLICY):
         plain, flagged, repair_info = repair_micro_sign(page, plain)
         diagnostic = {**diagnostic, **repair_info}
     fragments = []

@@ -43,10 +43,10 @@ ontology/*
 reports/*
 !reports/README.md
 
-# Local comparison snapshots include PDFs, results and model-response archives.
-archive/backup/
-archive/paused_validation/
-archive/pdfs/
+# Local guide reference materials and archived legacy backups
+guide_provided_details/
+archive/*
+!archive/__init__.py
 
 # Local experiments, model responses and run audits (preserved on disk)
 analysis/*
@@ -62,3 +62,6 @@ deploy/render/snapshot/
 deploy/render/.snapshot-*/
 deploy/pages/.snapshot-*/
 deploy/pages/.static-building-*/
+
+# Large downloaded external ontology archives (re-fetched by backend.cli.ingest_external_ontologies)
+backend/resources/ontologies/external/

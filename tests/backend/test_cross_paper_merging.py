@@ -293,3 +293,162 @@ def test_reasoning_route_exposes_merged_chains_while_formal_closure_stays_paused
         data = client.get('/api/ontology/reasoning').json()
     assert data['status'] == 'paused'
     assert data['merged_chains']['policy'] == MERGING_POLICY
+
+
+def test_merging_blocks_downward_superclass_jumps_and_allows_upward_only():
+    bfo_cont = 'http://purl.obolibrary.org/obo/BFO_0000002'
+    food_potato = 'http://purl.obolibrary.org/obo/FOODON_03315354'
+    anthocyanin = 'http://purl.obolibrary.org/obo/CHEBI_38697'
+    glycoside = 'http://purl.obolibrary.org/obo/CHEBI_24400'
+    glycoalkaloid = 'http://purl.obolibrary.org/obo/CHEBI_195215'
+    to_pigment = 'http://purl.obolibrary.org/obo/TO_0000495'
+    to_toxic = 'http://purl.obolibrary.org/obo/TO_0000600'
+
+    assertions = [
+        # All in 'plant' domain so domain blocking never masks the hierarchy direction check:
+        # u1 ends at anthocyanin (subclass of glycoside) -> u4 starts at parent glycoside (upward IS allowed).
+        # u2 ends at glycoside (parent) -> u3 starts at child glycoalkaloid (downward MUST be blocked!).
+        _claim(
+            'u1', 'VinodKumar_2024',
+            ('potato', food_potato, 'exact', [bfo_cont]),
+            ('P7', 'http://purl.obolibrary.org/obo/BFO_0000051', 'has part'),
+            ('anthocyanin', anthocyanin, 'exact', [glycoside, bfo_cont]),
+        ),
+        _claim(
+            'u2', 'Beals_2019',
+            ('potato', food_potato, 'exact', [bfo_cont]),
+            ('P7', 'http://purl.obolibrary.org/obo/BFO_0000051', 'has part'),
+            ('glycoside', glycoside, 'broader', [bfo_cont]),
+        ),
+        _claim(
+            'u3', 'PaperTwo_2025',
+            ('glycoalkaloid', glycoalkaloid, 'broader', [glycoside, bfo_cont]),
+            ('P3', 'http://purl.obolibrary.org/obo/RO_0002566', 'causally influences'),
+            ('tuber toxicity trait', to_toxic, 'broader', [bfo_cont]),
+            qualifiers={'crop_or_species': 'potato'},
+        ),
+        _claim(
+            'u4', 'PaperThree_2025',
+            ('glycoside', glycoside, 'exact', [bfo_cont]),
+            ('P3', 'http://purl.obolibrary.org/obo/RO_0002566', 'causally influences'),
+            ('tuber pigmentation trait', to_pigment, 'broader', [bfo_cont]),
+            qualifiers={'crop_or_species': 'potato'},
+        ),
+    ]
+
+    merged = build_merged_chains(assertions)
+    for ch in merged['chains']:
+        cids = [h['candidate_id'] for h in ch['hops']]
+        assert not ('u2' in cids and 'u3' in cids), 'Must never jump downward from glycoside to glycoalkaloid'
+        assert all(cn['alignment_type'] != 'superclass' for cn in ch['connectors'])
+
+    # Upward subclass jump u1 (anthocyanin -> glycoside) -> u4 (glycoside -> tuber pigmentation trait) IS allowed
+    upward = [ch for ch in merged['chains'] if [h['candidate_id'] for h in ch['hops']] == ['u1', 'u4']]
+    assert upward
+    assert upward[0]['connectors'][0]['alignment_type'] == 'subclass'
+
+
+def test_merging_substance_bridge_across_soil_crop_health_and_blocks_generic_buckets():
+    bfo_cont = 'http://purl.obolibrary.org/obo/BFO_0000002'
+    bfo_proc = 'http://purl.obolibrary.org/obo/BFO_0000015'
+    peco_psb = 'http://purl.obolibrary.org/obo/PECO_0007246'
+    envo_p = 'http://purl.obolibrary.org/obo/ENVO_3200068'
+    to_p = 'http://purl.obolibrary.org/obo/TO_0001024'
+    cdno_p = 'http://purl.obolibrary.org/obo/CDNO_0000018'
+    food_boil = 'http://purl.obolibrary.org/obo/FOODON_03450015'
+    ckd = 'http://purl.obolibrary.org/obo/MONDO_0005300'
+    chebi_nut = 'http://purl.obolibrary.org/obo/CHEBI_33284'
+    envo_comp = 'http://purl.obolibrary.org/obo/ENVO_09200008'
+
+    assertions = [
+        _claim(
+            's1', 'Bansal_2025_Soil',
+            ('bacterial plant exposure', peco_psb, 'broader', [bfo_proc]),
+            ('P1', 'http://purl.obolibrary.org/obo/RO_0019001', 'positively regulates characteristic'),
+            ('concentration of phosphorus molecular entity in soil', envo_p, 'exact', [bfo_cont]),
+        ),
+        _claim(
+            's2', 'FoodResearch_2026_Cook',
+            ('boiling and then draining', food_boil, 'broader', [bfo_proc]),
+            ('P2', 'http://purl.obolibrary.org/obo/RO_0019002', 'negatively regulates characteristic'),
+            ('phosphorus content', to_p, 'broader', [bfo_cont]),
+        ),
+        # Also test direct Soil (ENVO) -> Health (CDNO) and generic ENVO composition_of_soil non-bridge
+        _claim(
+            's3', 'Clinical_2026_CKD',
+            ('dietary phosphorus', cdno_p, 'exact', [bfo_cont]),
+            ('P10', 'http://purl.obolibrary.org/obo/RO_0003302', 'causes or contributes to condition'),
+            ('chronic kidney disease', ckd, 'exact', [bfo_cont]),
+        ),
+        _claim(
+            'g1', 'Bansal_2025_Soil',
+            ('bacterial plant exposure', peco_psb, 'broader', [bfo_proc]),
+            ('P1', 'http://purl.obolibrary.org/obo/RO_0019001', 'positively regulates characteristic'),
+            ('composition of soil', envo_comp, 'broader', [bfo_cont]),
+        ),
+        _claim(
+            'g2', 'Beals_2019_Health',
+            ('nutrient', chebi_nut, 'exact', [bfo_cont]),
+            ('P10', 'http://purl.obolibrary.org/obo/RO_0003302', 'causes or contributes to condition'),
+            ('chronic kidney disease', ckd, 'exact', [bfo_cont]),
+        ),
+    ]
+
+    merged = build_merged_chains(assertions)
+    assert merged['summary']['substance_bridge_chains'] >= 1
+    soil_to_ckd = [
+        ch for ch in merged['chains']
+        if [h['candidate_id'] for h in ch['hops']] == ['s1', 's3']
+    ]
+    assert soil_to_ckd
+    ch = soil_to_ckd[0]
+    assert ch['domain'] == 'crop_to_human'
+    assert ch['has_substance_bridge'] is True
+    assert ch['connectors'][0]['alignment_type'] == 'substance_bridge'
+    assert ch['connectors'][0]['bridge_substance'] == 'phosphorus'
+
+    # Generic buckets (composition of soil / nutrient) must not bridge
+    for ch in merged['chains']:
+        cids = [h['candidate_id'] for h in ch['hops']]
+        assert not ('g1' in cids and 'g2' in cids)
+
+
+def test_merging_reads_11_field_fcn_claim_for_context_shift():
+    bfo_cont = 'http://purl.obolibrary.org/obo/BFO_0000002'
+    food_potato = 'http://purl.obolibrary.org/obo/FOODON_03315354'
+    res_starch = 'http://purl.obolibrary.org/obo/CDNO_0000007'
+    hyperglyc = 'http://purl.obolibrary.org/obo/MONDO_0002909'
+
+    c1 = _claim(
+        'f1', 'VinodKumar_2024',
+        ('potato', food_potato, 'exact', [bfo_cont]),
+        ('P7', 'http://purl.obolibrary.org/obo/BFO_0000051', 'has part'),
+        ('resistant starch', res_starch, 'exact', [bfo_cont]),
+    )
+    c1['original_claim']['fcn_claim'] = {
+        'cultivar_or_variety': 'Kufri Neelkanth',
+        'claim_condition': 'raw',
+        'community_context': '',
+    }
+    c2 = _claim(
+        'f2', 'Batta_2025',
+        ('resistant starch', res_starch, 'exact', [bfo_cont]),
+        ('P3', 'http://purl.obolibrary.org/obo/RO_0002566', 'causally influences'),
+        ('hyperglycemia', hyperglyc, 'exact', [bfo_cont]),
+    )
+    c2['original_claim']['fcn_claim'] = {
+        'cultivar_or_variety': 'Kufri Chipsona-I',
+        'claim_condition': 'boiled',
+        'community_context': 'adults with type 2 diabetes',
+    }
+
+    merged = build_merged_chains([c1, c2])
+    assert merged['chains']
+    ch = merged['chains'][0]
+    assert ch['has_context_shift'] is True
+    diffs = {d['field']: d for d in ch['connectors'][0]['differing_qualifiers']}
+    assert diffs['cultivar_or_variety']['left'] == 'Kufri Neelkanth'
+    assert diffs['cultivar_or_variety']['right'] == 'Kufri Chipsona-I'
+    assert diffs['condition']['left'] == 'raw'
+    assert diffs['condition']['right'] == 'boiled'
+    assert diffs['population']['right'] == 'adults with type 2 diabetes'

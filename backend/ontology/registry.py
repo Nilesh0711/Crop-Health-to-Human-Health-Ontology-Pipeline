@@ -1,4 +1,5 @@
 """Keep endpoint and relation identity independent of complete-assertion eligibility."""
+from copy import deepcopy
 from collections import Counter
 import json
 
@@ -6,34 +7,105 @@ from backend.domain.extraction_review import can_share, assertion_eligible
 from backend.shared.storage import stable_hash
 
 
-def entity_registry(assertions):
+def _dedupe_labels(values):
+    seen = set()
+    out = []
+    for val in values:
+        text = ' '.join(str(val or '').split()).strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low not in seen:
+            seen.add(low)
+            out.append(text)
+    return out
+
+
+def _registry_match(canonical_registry, domain, iri, mention, raw_label):
+    """Find a canonical registry entry or cached entity card for a mention/IRI."""
+    if canonical_registry is None:
+        return None, None
+    data = getattr(canonical_registry, 'data', None) or {}
+    entries = data.get('entries') or {}
+    dom = domain or 'default'
+    entry = None
+    if iri:
+        entry = entries.get(f'{dom}|{iri}')
+        if entry is None:
+            entry = next((e for e in entries.values() if e.get('iri') == iri and e.get('entity_card')), None)
+        if entry is None:
+            entry = next((e for e in entries.values() if e.get('iri') == iri), None)
+    card = entry.get('entity_card') if isinstance(entry, dict) and isinstance(entry.get('entity_card'), dict) else None
+    if card is None and hasattr(canonical_registry, 'get_entity_card'):
+        for candidate in (raw_label, mention):
+            if candidate:
+                card = canonical_registry.get_entity_card(domain, candidate)
+                if isinstance(card, dict):
+                    break
+    return entry, card
+
+
+def entity_registry(assertions, *, canonical_registry=None):
     entities = {}
     for row in assertions:
         if row['scope'] != 'in_scope':
             continue
+        claim = row['original_claim']
+        domain = claim.get('paper_domain')
         warned_roles = {w.get('role') for w in (row.get('mapping_review_warnings') or [])}
         for role in ('subject', 'object'):
             binding = row['bindings'][role]
             role_warned = role in warned_roles
             grounded = binding['mapping'] == 'exact' and bool(binding.get('iri')) and not role_warned
-            endpoint_context = row['original_claim'].get(role + '_context') or ''
+            endpoint_context = claim.get(role + '_context') or ''
             shared = bool(can_share(row, role))
             # A common type/parent never merges distinct occurrences or states.
             key = binding['entity_id'] if shared else binding['occurrence_id']
+            mention = claim.get(role + '_source_mention') or claim[role]
+            reg_entry, reg_card = _registry_match(canonical_registry, domain, binding.get('iri'), mention, claim.get(role))
+            pref_label = (
+                binding.get('skos_pref_label')
+                or (reg_entry.get('prefLabel') if isinstance(reg_entry, dict) else None)
+                or binding.get('label')
+                or claim[role]
+            )
+            alt_labels = list(binding.get('skos_alt_labels') or ())
+            if not alt_labels and isinstance(reg_entry, dict):
+                alt_labels = list(reg_entry.get('altLabels') or ())
+            if not alt_labels:
+                alt_labels = list((binding.get('retrieved_term') or {}).get('exact_synonyms') or ())
+            hidden_from_binding = list(binding.get('skos_hidden_labels') or ())
+            if not hidden_from_binding and isinstance(reg_entry, dict):
+                hidden_from_binding = list(reg_entry.get('hiddenLabels') or ())
+            card = binding.get('entity_card') if isinstance(binding.get('entity_card'), dict) else reg_card
             entity = entities.setdefault(key, {
-                'id': key, 'label': binding['label'] if shared else row['original_claim'][role],
+                'id': key, 'label': binding['label'] if shared else claim[role],
                 'iri': binding.get('iri'), 'concept_label': binding.get('label'),
                 'kind': binding['denotation'], 'mapping': binding['mapping'],
                 'status': 'grounded' if grounded else 'vocabulary_gap' if binding['mapping'] == 'unresolved' else 'alignment_review',
                 'alignment_category': ('review' if role_warned else 'exact' if grounded else
                                        'classification' if binding['mapping'] == 'broader'
                                        else 'unresolved' if binding['mapping'] == 'unresolved' else 'review'),
+                'skos_pref_label': pref_label,
+                'skos_alt_labels': _dedupe_labels(alt_labels),
+                'skos_hidden_labels': _dedupe_labels(hidden_from_binding),
+                'entity_card': deepcopy(card) if isinstance(card, dict) else None,
                 'shared_concept': shared, 'occurrences': []})
+            if alt_labels:
+                entity['skos_alt_labels'] = _dedupe_labels([*entity['skos_alt_labels'], *alt_labels])
+            if entity.get('entity_card') is None and isinstance(card, dict):
+                entity['entity_card'] = deepcopy(card)
+            entity['skos_hidden_labels'] = _dedupe_labels([
+                *entity['skos_hidden_labels'],
+                *hidden_from_binding,
+                mention,
+                claim.get(role),
+            ])
             entity['occurrences'].append({
                 'id': binding['occurrence_id'], 'document_key': row['document_key'],
                 'candidate_id': row['candidate_id'], 'role': role,
-                'source_mention': row['original_claim'].get(role + '_source_mention') or row['original_claim'][role],
-                'source_page': row['original_claim'].get('source_page'),
+                'source_mention': mention,
+                'source_page': claim.get('source_page'),
                 'endpoint_context': endpoint_context,
                 'claim_assembly_eligible': assertion_eligible(row)})
     return list(entities.values())

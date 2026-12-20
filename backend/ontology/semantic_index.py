@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict, defaultdict
 from contextlib import closing
 from functools import lru_cache
+import gc
 import json
 import os
 from pathlib import Path
@@ -21,15 +22,44 @@ META_FILE = 'core_bge_meta.json'
 EXCLUDED_DENSE_SOURCES = frozenset({'ncbitaxon.owl.gz', 'chebi.owl.gz'})
 EXCLUDED_DENSE_MULTIPLIER = 1.45
 RRF_K = 35
+_CO_SOURCES = {
+    'co_320.owl': 0.036, 'co_321.owl': 0.036, 'co_324.owl': 0.036,
+    'co_327.owl': 0.036, 'co_330.owl': 0.040, 'co_334.owl': 0.036,
+    'co_338.owl': 0.036, 'co_341.owl': 0.036, 'co_357.owl': 0.036,
+}
 _SOURCE_KIND_WEIGHTS = {
-    'trait or measurement': {'cmo.owl': 0.045, 'oba.owl': 0.045, 'to.owl': 0.045, 'co_330.owl': 0.040, 'pato.owl': 0.040, 'cdno.owl': 0.040},
-    'assay variable': {'cmo.owl': 0.045, 'oba.owl': 0.045, 'co_330.owl': 0.045, 'to.owl': 0.040, 'pato.owl': 0.040},
-    'condition or exposure': {'peco.owl': 0.060, 'ecto.owl': 0.035, 'envo.owl': 0.025},
-    'biological process': {'go.owl': 0.045},
-    'anatomy or part': {'po.owl': 0.045, 'to.owl': 0.035},
-    'food': {'foodon.owl': 0.045, 'po.owl': 0.035},
-    'food composition': {'cdno.owl': 0.045},
-    'health outcome': {'mondo.owl': 0.045, 'hp.owl': 0.045, 'go.owl': 0.030},
+    'trait or measurement': {
+        'cmo.owl': 0.045, 'oba.owl': 0.045, 'to.owl': 0.045, 'ons.owl': 0.040,
+        'pato.owl': 0.040, 'cdno.owl': 0.040, 'transformon.owl': 0.034,
+        'indian_food_agro_ext.ttl': 0.038, 'agrovoc.nt': 0.025, **_CO_SOURCES,
+    },
+    'assay variable': {
+        'cmo.owl': 0.045, 'oba.owl': 0.045, 'to.owl': 0.040, 'pato.owl': 0.040,
+        'transformon.owl': 0.032, 'indian_food_agro_ext.ttl': 0.035, **_CO_SOURCES,
+    },
+    'condition or exposure': {
+        'agro.owl': 0.055, 'peco.owl': 0.060, 'ons.owl': 0.045, 'ecto.owl': 0.035,
+        'envo.owl': 0.025, 'transformon.owl': 0.040, 'indian_food_agro_ext.ttl': 0.045,
+        'agrovoc.nt': 0.030,
+    },
+    'biological process': {
+        'go.owl': 0.045, 'po.owl': 0.038, 'transformon.owl': 0.040,
+        'indian_food_agro_ext.ttl': 0.036, 'agrovoc.nt': 0.028,
+    },
+    'anatomy or part': {'po.owl': 0.045, 'to.owl': 0.035, 'agrovoc.nt': 0.022},
+    'food': {
+        'foodon.owl': 0.045, 'ons.owl': 0.035, 'po.owl': 0.035,
+        'transformon.owl': 0.038, 'indian_food_agro_ext.ttl': 0.048,
+        'agrovoc.nt': 0.025,
+    },
+    'food composition': {
+        'cdno.owl': 0.045, 'ons.owl': 0.040, 'transformon.owl': 0.035,
+        'indian_food_agro_ext.ttl': 0.038, 'agrovoc.nt': 0.024,
+    },
+    'health outcome': {
+        'mondo.owl': 0.045, 'hp.owl': 0.045, 'go.owl': 0.030,
+        'indian_food_agro_ext.ttl': 0.034, 'agrovoc.nt': 0.022,
+    },
 }
 
 
@@ -128,24 +158,67 @@ def build_semantic_index(db_path: Path, out_dir: Path, *, batch_size: int = 256,
             tuple(sorted(EXCLUDED_DENSE_SOURCES)),
         ).fetchall()
 
-    iris, sources, passages = [], [], []
-    for iri, src, raw_info in rows:
+    vectors_path = out_dir / VECTORS_FILE
+    meta_path = out_dir / META_FILE
+    existing_map: dict[str, int] = {}
+    existing_vectors = None
+    if vectors_path.is_file() and meta_path.is_file():
+        try:
+            old_meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            if (
+                old_meta.get('model') == MODEL_NAME
+                and old_meta.get('dtype') == 'float16'
+                and len(old_meta.get('iris') or ()) == int(old_meta.get('count') or -1)
+            ):
+                loaded = np.load(vectors_path, mmap_mode='r')
+                if loaded.ndim == 2 and loaded.shape[0] == len(old_meta['iris']):
+                    existing_vectors = loaded
+                    existing_map = {iri_key: idx for idx, iri_key in enumerate(old_meta['iris'])}
+        except Exception:
+            existing_map = {}
+            existing_vectors = None
+
+    iris, sources, to_encode_indices, to_encode_passages = [], [], [], []
+    for idx, (iri, src, raw_info) in enumerate(rows):
         info = json.loads(raw_info)
         iris.append(iri)
         sources.append(src)
-        passages.append(format_term_passage(info))
+        if iri not in existing_map:
+            to_encode_indices.append(idx)
+            to_encode_passages.append(format_term_passage(info))
 
-    encoder = _load_bge_encoder(dev)
-    matrix = encoder.encode(
-        passages,
-        batch_size=batch_size,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False,
-    )
-    vectors = np.asarray(matrix, dtype=np.float16)
+    new_vectors = None
+    if to_encode_passages:
+        encoder = _load_bge_encoder(dev)
+        if dev == 'cuda':
+            encoder = encoder.half()
+        matrix = encoder.encode(
+            to_encode_passages,
+            batch_size=batch_size,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        new_vectors = np.asarray(matrix, dtype=np.float16)
 
-    vectors_path = out_dir / VECTORS_FILE
+    if existing_vectors is not None and len(to_encode_indices) < len(iris):
+        dim = int(existing_vectors.shape[1])
+        vectors = np.empty((len(iris), dim), dtype=np.float16)
+        reused_dst, reused_src = [], []
+        for idx, iri in enumerate(iris):
+            old_idx = existing_map.get(iri)
+            if old_idx is not None:
+                reused_dst.append(idx)
+                reused_src.append(old_idx)
+        if reused_dst:
+            vectors[reused_dst] = existing_vectors[reused_src]
+        if new_vectors is not None:
+            vectors[to_encode_indices] = new_vectors
+        del existing_vectors, loaded
+        gc.collect()
+    else:
+        vectors = new_vectors if new_vectors is not None else np.empty((0, 0), dtype=np.float16)
+
     tmp_vectors = out_dir / ('.' + VECTORS_FILE)
     with tmp_vectors.open('wb') as stream:
         np.save(stream, vectors)
@@ -163,12 +236,13 @@ def build_semantic_index(db_path: Path, out_dir: Path, *, batch_size: int = 256,
         'iris': iris,
         'sources': sources,
     }
-    meta_path = out_dir / META_FILE
     tmp_meta = out_dir / ('.' + META_FILE + '.tmp')
     tmp_meta.write_text(json.dumps(meta, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     tmp_meta.replace(meta_path)
     return {
         'count': meta['count'],
+        'encoded_new': len(to_encode_passages),
+        'reused': len(iris) - len(to_encode_passages),
         'dim': meta['dim'],
         'device': dev,
         'vectors_path': str(vectors_path),

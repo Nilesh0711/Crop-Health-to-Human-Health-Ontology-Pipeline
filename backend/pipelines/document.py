@@ -38,6 +38,7 @@ from backend.stages.pdf_parsing.quality import assess_text_quality
 from backend.stages.pdf_parsing.structure import inspect_pdf
 from backend.stages.pdf_parsing.layout import PARSING_POLICY, LEGACY_PARSING_POLICY
 from backend.stages.claim_extraction.extractor import extract_claims, refresh_candidate_citations
+from backend.stages.claim_extraction.hygiene_review import review_extracted_endpoint_hygiene
 from backend.stages.claim_extraction.targeting import TARGETING_VERSION, READING_CONTEXT_POLICY
 from backend.stages.claim_extraction.contract import (
     CLOSED_EXTRACTION_CONTRACT_VERSION,
@@ -47,6 +48,11 @@ from backend.stages.claim_extraction.contract import (
 from backend.stages.claim_extraction.anchoring import ANCHORING_POLICY
 from backend.pipelines.ontology import run_grounding
 from backend.ontology.catalog import catalog as load_catalog
+from backend.domain.paper_domains import (
+    classify_paper_domain_llm,
+    domain_metadata,
+    normalize_paper_domain,
+)
 from backend.stages.pdf_parsing.packets import (
     iter_pdf_context_packets,
     pdf_bibliography,
@@ -61,7 +67,8 @@ def run_pipeline(pdf_path: Path, max_pages: int, articles_per_pathway: int,
                  extraction_generation_budget: int | None = None,
                  thinking: dict[str, bool] | None = None,
                  neighbor_max_pairs: int | None = None,
-                 external_assessment_id: str | None = None) -> dict[str, Any]:
+                 external_assessment_id: str | None = None,
+                 paper_domain: str | None = None) -> dict[str, Any]:
     output_dir = ONTOLOGY_DIR / pdf_path.stem
     output_dir.mkdir(parents=True, exist_ok=True)
     run_started = time.monotonic()
@@ -153,7 +160,7 @@ def run_pipeline(pdf_path: Path, max_pages: int, articles_per_pathway: int,
     emit('info', f"Extraction mode: {settings.extraction_mode}; claim limit per extraction region: {claims_per_packet}; "
          f"initial generation budget (reasoning + answer): {settings.extraction_min_output_budget} tokens")
     parsing_policy = checkpoint.get('parsing_policy',LEGACY_PARSING_POLICY) if resume else PARSING_POLICY
-    pdf_inspection = inspect_pdf(PdfReader(str(pdf_path)), max_pages, parsing_policy)
+    pdf_inspection = inspect_pdf(PdfReader(str(pdf_path)), max_pages, parsing_policy, pdf_path=pdf_path)
     packets = list(iter_pdf_context_packets(pdf_path, max_pages, inspection=pdf_inspection))
     if resume and (saved_packets := read_jsonl(output_dir / 'extraction_contexts.jsonl')):
         packets = saved_packets  # Never renumber saved evidence using a different parser.
@@ -169,11 +176,42 @@ def run_pipeline(pdf_path: Path, max_pages: int, articles_per_pathway: int,
     if not quality_text and packets:
         quality_text = ' '.join(dict.fromkeys(row['text'] for packet in packets for row in packet['sentences']))
     quality = assess_text_quality(quality_text)
+    explicit_domain = normalize_paper_domain(paper_domain)
+    saved_domain = normalize_paper_domain(checkpoint.get('paper_domain')) if resume else None
+    if explicit_domain:
+        resolved_domain, domain_reason, domain_rationale = explicit_domain, 'user_selected', ''
+    elif saved_domain:
+        resolved_domain = saved_domain
+        domain_reason = checkpoint.get('paper_domain_reason') or 'saved_checkpoint'
+        domain_rationale = checkpoint.get('paper_domain_rationale') or ''
+    else:
+        emit('stage', 'Classifying paper domain with LLM')
+        section_headings = [
+            str(p.get('section_heading') or '').strip()
+            for p in packets if str(p.get('section_heading') or '').strip()
+        ]
+        resolved_domain, domain_reason, domain_rationale = classify_paper_domain_llm(
+            extractor,
+            pdf_path,
+            title=source_identifiers.get('source_paper_title', pdf_path.stem),
+            section_headings=section_headings,
+            text_sample=quality_text,
+        )
+    active_domain_meta = domain_metadata(resolved_domain) or {}
+    checkpoint['paper_domain'] = resolved_domain
+    checkpoint['paper_domain_reason'] = domain_reason
+    checkpoint['paper_domain_rationale'] = domain_rationale
     document_scope = {'scope': 'not_screened', 'text_quality': quality['detected_quality'],
+                      'paper_domain': resolved_domain, 'paper_domain_reason': domain_reason,
+                      'paper_domain_rationale': domain_rationale,
+                      'allowed_ontology_sources': active_domain_meta.get('allowed_sources', []),
                       'quality_signals': quality, 'pdf_quality': pdf_quality, 'sampling_policy': 'all_selected_body_text_without_packet_overlap',
                       'rationale': ('No document-scope model gate. Extraction is guided by the potato-nutrition profile. Ontology grounding and later assessments are paused.'
                                     if ONTOLOGY_GROUNDING_PAUSED else 'No document-scope model gate. Source fidelity and external validation are paused. Potato-nutrition application scope is assessed during ontology grounding.')}
     (output_dir / "document_scope.json").write_text(json.dumps(document_scope, ensure_ascii=False, indent=2), encoding="utf-8")
+    rationale_note = f" — {domain_rationale}" if domain_rationale else ''
+    emit("info", f"Paper domain: {active_domain_meta.get('label', resolved_domain)} ({resolved_domain}; {domain_reason}){rationale_note}; "
+         f"closed ontologies: {', '.join(active_domain_meta.get('allowed_sources', []))}")
     emit("info", f"Document scope: {document_scope['scope']}; text quality: {document_scope['text_quality']}")
     if document_scope["text_quality"] == "unusable":
         # Persist a terminal summary before raising so the frontend does not
@@ -227,18 +265,45 @@ def run_pipeline(pdf_path: Path, max_pages: int, articles_per_pathway: int,
                 pdf_path, extractor, max_pages, emit, packets=packets, document_scope=document_scope,
                 source_identifiers=source_identifiers, claims_per_packet=claims_per_packet, packet_results=packet_results,
                 bibliography=pdf_bibliography(pdf_path, inspection=pdf_inspection),
-                scope_instructions=reference.extraction_instructions(),
+                scope_instructions=None if resolved_domain else reference.extraction_instructions(),
                 extraction_mode=settings.extraction_mode, target_words=settings.extraction_target_words,
                 resume_cache_dir=output_dir if resume else None,
                 context_packets=packets,
                 closed_relations=True,
                 reference=reference,
+                paper_domain=resolved_domain,
             )
         finally:
             # Keep failed and not-started targets visible even when a primary
             # provider error aborts extraction before a checkpoint can complete.
             save_rows(output_dir / 'extraction_packets.jsonl', packet_results)
         candidates, canonical_duplicates = deduplicate_source_claims(candidates)
+        if resolved_domain and candidates:
+            emit("stage", "Reviewing extracted claim endpoint hygiene with LLM")
+            hygiene_client = (
+                OpenCodeClient(
+                    replace(settings, thinking={**settings.task_thinking, 'extraction': False}),
+                    active_models['extraction'],
+                    task='extraction',
+                    on_request=log_model_request,
+                    on_progress=lambda event: emit("progress", json.dumps(event)),
+                    response_dir=output_dir / 'model_responses',
+                )
+                if isinstance(extractor, OpenCodeClient)
+                else extractor
+            )
+            candidates, hygiene_dropped = review_extracted_endpoint_hygiene(
+                candidates,
+                hygiene_client,
+                resolved_domain,
+                emit,
+            )
+            if hygiene_dropped:
+                extraction_rejections.extend(hygiene_dropped)
+                extraction_rejection_counts['llm_endpoint_hygiene_rejected'] = (
+                    extraction_rejection_counts.get('llm_endpoint_hygiene_rejected', 0) + len(hygiene_dropped)
+                )
+                emit("info", f"Endpoint hygiene review kept {len(candidates)} claims and dropped {len(hygiene_dropped)} low-quality endpoint claims.")
     completed_packets = sum(row['status'] == 'completed' for row in packet_results)
     failed_packets = [row for row in packet_results if row['status'] != 'completed']
     if failed_packets:
@@ -281,6 +346,10 @@ def run_pipeline(pdf_path: Path, max_pages: int, articles_per_pathway: int,
         finish_stage('graph_building')
     summary = {
         'pdf': pdf_path.name, 'pdf_sha256': file_hash(pdf_path),
+        'paper_domain': resolved_domain, 'paper_domain_label': active_domain_meta.get('label'),
+        'paper_domain_reason': domain_reason,
+        'paper_domain_rationale': domain_rationale,
+        'allowed_ontology_sources': active_domain_meta.get('allowed_sources', []),
         'completed_at': utc_now(), 'schema_version': SCHEMA_VERSION,
         'application_version': APPLICATION_VERSION,
         'extraction_contract_version': checkpoint.get('extraction_contract_version', CLOSED_EXTRACTION_CONTRACT_VERSION),

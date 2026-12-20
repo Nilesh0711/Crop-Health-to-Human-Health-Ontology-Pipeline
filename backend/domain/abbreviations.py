@@ -1,6 +1,7 @@
 """Source-defined abbreviation hints, never a dictionary of scientific identities."""
 import re
 from copy import deepcopy
+from functools import lru_cache
 
 from backend.shared.storage import stable_hash
 from backend.domain.alignment import exact_in
@@ -28,6 +29,7 @@ def _short(text):
         and any(c.isupper() for c in text))
 
 
+@lru_cache(maxsize=2048)
 def alias_pattern(short):
     # Permit typesetting spaces around a genus-initial period (e.g. "P. mucilaginosus"
     # or "P . mucilaginosus"), while preventing standalone single/short aliases such as

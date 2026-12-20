@@ -83,7 +83,39 @@ _CANONICAL_HEAD_NOUNS = frozenset({
     'biosynthesis', 'level', 'levels', 'status', 'availability', 'rate', 'efficiency',
     'accumulation', 'translocation', 'composition', 'response', 'effect', 'risk',
     'nutrition', 'metabolism', 'transport', 'development', 'regulation', 'production',
+    'diet', 'diets', 'population', 'populations', 'retention', 'incorporation', 'addition',
+    'management', 'fortification', 'preparation', 'burning', 'tillage', 'mulching',
+    'irrigation', 'fermentation', 'germination', 'milling', 'soaking', 'boiling', 'steaming',
+    'cooking', 'processing', 'extract', 'powder', 'flour', 'grain', 'seed', 'tuber', 'crop',
+    'soil', 'food', 'meal', 'indian', 'dietary', 'available', 'total', 'bioavailability',
+    'ratio', 'molar', 'index', 'score', 'factor', 'profile', 'parameter', 'parameters',
+    'property', 'properties', 'characteristic', 'characteristics', 'biomarker', 'measurement',
+    'pressure', 'blood', 'serum', 'plasma', 'fasting', 'postprandial',
 })
+_CANONICAL_SYMBOL_EXPANSIONS = (
+    ('N', 'nitrogen'),
+    ('P', 'phosphorus'),
+    ('K', 'potassium'),
+    ('Fe', 'iron'),
+    ('Zn', 'zinc'),
+    ('Ca', 'calcium'),
+    ('Mg', 'magnesium'),
+    ('Na', 'sodium'),
+    ('Cu', 'copper'),
+    ('Mn', 'manganese'),
+    ('Se', 'selenium'),
+    ('NaFeEDTA', 'sodium iron edta'),
+    ('PA', 'phytic acid'),
+    ('LDL', 'low density lipoprotein'),
+    ('HDL', 'high density lipoprotein'),
+    ('DBP', 'diastolic blood pressure'),
+    ('SBP', 'systolic blood pressure'),
+    ('BMI', 'body mass index'),
+    ('SOC', 'soil organic carbon'),
+    ('SOM', 'soil organic matter'),
+    ('FYM', 'farmyard manure'),
+    ('RS', 'resistant starch'),
+)
 _CANONICAL_MALFORMED_RE = re.compile(
     r'^(?:to\s+[a-z]+|exposed\s+to|when\s+exposed|increasing\s+the\b|decreasing\s+the\b)\b', re.I,
 )
@@ -101,8 +133,10 @@ def _expand_for_canonical(text, aliases, endpoint_casefold):
     expanded = raw
     for alias, row in aliases:
         expanded = alias_pattern(alias).sub(lambda _: row['expansion'], expanded)
-    if 'phosphorus' in endpoint_casefold:
-        expanded = re.sub(r'(?<!\w)P(?!\w)', 'phosphorus', expanded)
+    ep_word_set = set(re.findall(r'[a-z0-9]+', endpoint_casefold))
+    for sym, full in _CANONICAL_SYMBOL_EXPANSIONS:
+        if all(part in ep_word_set for part in full.split()):
+            expanded = re.sub(rf'(?<!\w){re.escape(sym)}(?!\w)', full, expanded)
     tokens = set(re.findall(r'[a-z0-9]+', raw.casefold()))
     tokens.update(re.findall(r'[a-z0-9]+', expanded.casefold()))
     return tokens
@@ -155,13 +189,13 @@ def _canonical_endpoint_anchor(endpoint, proposed_anchor, sentences, glossary=()
         return None
     core_tokens = [t for t in ep_tokens if t not in _CANONICAL_HEAD_NOUNS]
 
+    all_evidence_tokens = set().union(*(_expand_for_canonical(s, aliases, ep_casefold) for s in sentences))
     verified = set()
     for span, source in matched_spans:
         anchor_tokens = _expand_for_canonical(span, aliases, ep_casefold)
-        source_tokens = _expand_for_canonical(source, aliases, ep_casefold)
         if not any(_canonical_token_matches(t, anchor_tokens) for t in ep_tokens):
             continue
-        if core_tokens and not all(_canonical_token_matches(t, source_tokens) for t in core_tokens):
+        if core_tokens and not all(_canonical_token_matches(t, all_evidence_tokens) for t in core_tokens):
             continue
         verified.add(span)
     if len(verified) == 1:

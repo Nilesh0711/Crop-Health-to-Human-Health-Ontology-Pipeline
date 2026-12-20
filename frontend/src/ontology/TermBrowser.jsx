@@ -1,210 +1,158 @@
 import { useEffect, useState } from 'react'
-import { closedPredicateList } from './appendixExamples.js'
+import { closedPredicateList } from './closedPredicates.js'
 import { useData, encoded, Link, Notice, Pagination, label } from './useData.jsx'
 
 const kinds = [['class', 'Classes'], ['object_property', 'Object properties']]
 const extractionProperties = new Map(closedPredicateList.map(property => [property.iri, property]))
 
-const establishedOntologies = [
+const establishedOntologySections = [
   {
-    name: 'Plant Ontology',
-    prefix: 'PO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/PO',
-    owlUrl: 'http://purl.obolibrary.org/obo/po.owl',
-    scope: 'Plant anatomical structures, organs, vascular tissues, and morphological developmental stages.',
-    examples: 'seed'
+    id: 'soil',
+    title: 'Indian Soil & Crop Agronomy',
+    items: [
+      {
+        name: 'Environment Ontology',
+        prefix: 'ENVO',
+        ontobeeUrl: 'https://ontobee.org/ontology/ENVO',
+        owlUrl: 'http://purl.obolibrary.org/obo/envo.owl',
+        scope: 'Soil chemistry and field environment',
+      },
+      {
+        name: 'Agronomy Ontology',
+        prefix: 'AGRO',
+        ontobeeUrl: 'https://ontobee.org/ontology/AGRO',
+        owlUrl: 'http://purl.obolibrary.org/obo/agro.owl',
+        scope: 'Manure, biochar, tillage, crop residue',
+      },
+      {
+        name: 'Plant Experimental Conditions Ontology',
+        prefix: 'PECO',
+        ontobeeUrl: 'https://ontobee.org/ontology/PECO',
+        owlUrl: 'http://purl.obolibrary.org/obo/peco.owl',
+        scope: 'Agronomic treatments and exposures',
+      },
+      {
+        name: 'Plant Trait Ontology',
+        prefix: 'TO',
+        ontobeeUrl: 'https://ontobee.org/ontology/TO',
+        owlUrl: 'http://purl.obolibrary.org/obo/to.owl',
+        scope: 'Crop yield, mineral and starch traits',
+      },
+      {
+        name: 'Plant Ontology',
+        prefix: 'PO',
+        ontobeeUrl: 'https://ontobee.org/ontology/PO',
+        owlUrl: 'http://purl.obolibrary.org/obo/po.owl',
+        scope: 'Seed germination stage and plant parts',
+      },
+      {
+        name: 'CGIAR Crop Ontologies',
+        prefix: 'CO_320–CO_357',
+        ontobeeUrl: 'https://cropontology.org/',
+        linkLabel: 'Crop Ontology',
+        owlUrl: 'https://cropontology.org/ontology/CO_327/Pearl%20millet/owl',
+        owlLabel: 'co_*.owl',
+        scope: 'Rice, wheat, sorghum, millets, potato and pulses',
+      },
+      {
+        name: 'FAO AGROVOC',
+        prefix: 'AGROVOC',
+        ontobeeUrl: 'https://agrovoc.fao.org/',
+        linkLabel: 'FAO',
+        owlUrl: 'https://agrovoc.fao.org/latestAgrovoc/agrovoc_core.nt.zip',
+        owlLabel: 'agrovoc_core.nt.zip',
+        scope: 'Biochar, nutrient use efficiency and agronomy',
+      },
+    ],
   },
   {
-    name: 'Plant Trait Ontology',
-    prefix: 'TO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/TO',
-    owlUrl: 'http://purl.obolibrary.org/obo/to.owl',
-    scope: 'Plant phenotypic, nutrient uptake, root architecture, phosphorus content, and yield traits.',
-    examples: 'phosphorus uptake, root morphology trait, phosphorus content, root system morphology trait, biomass yield'
+    id: 'food_processing',
+    title: 'Food Composition & Processing',
+    items: [
+      {
+        name: 'Food Ontology',
+        prefix: 'FOODON',
+        ontobeeUrl: 'https://ontobee.org/ontology/FOODON',
+        owlUrl: 'http://purl.obolibrary.org/obo/foodon.owl',
+        scope: 'Foods, dishes, cooking and fermentation',
+      },
+      {
+        name: 'Compositional Dietary Nutrition Ontology',
+        prefix: 'CDNO',
+        ontobeeUrl: 'https://ontobee.org/ontology/CDNO',
+        owlUrl: 'http://purl.obolibrary.org/obo/cdno.owl',
+        scope: 'Dietary nutrients, fibre and starch',
+      },
+      {
+        name: 'Ontology for Nutritional Studies',
+        prefix: 'ONS',
+        ontobeeUrl: 'https://ontobee.org/ontology/ONS',
+        owlUrl: 'http://purl.obolibrary.org/obo/ons.owl',
+        scope: 'Dietary intake and food patterns',
+      },
+      {
+        name: 'TransformON',
+        prefix: 'TFO',
+        ontobeeUrl: 'https://www.ebi.ac.uk/ols4/ontologies/tfo',
+        linkLabel: 'OLS4',
+        owlUrl: 'https://forge.inrae.fr/PO2-Tools/TransformON/',
+        owlLabel: 'TransformON',
+        scope: 'Germination, soaking, glycemic index and processing',
+      },
+      {
+        name: 'Indian Food & Agronomy Extension',
+        prefix: 'ISCH',
+        ontobeeUrl: 'https://github.com/fkg-india/foodcomputing-ashoka-resources',
+        linkLabel: 'FKG.in',
+        owlUrl: 'https://w3id.org/indian-soil-crop-health/',
+        owlLabel: 'indian_food_agro_ext.ttl',
+        scope: 'Pakhoi, idli, Indian dishes, millets and soil practices',
+      },
+    ],
   },
   {
-    name: 'Gene Ontology',
-    prefix: 'GO',
-    standard: 'Gene Ontology Consortium',
-    ontobeeUrl: 'https://ontobee.org/ontology/GO',
-    owlUrl: 'http://purl.obolibrary.org/obo/go.owl',
-    scope: 'Biological processes, phosphate ion transport, organ development, and metabolic pathways.',
-    examples: 'growth, renal phosphate excretion, root system development, phosphorus utilization, phosphorus metabolic process'
+    id: 'human_health',
+    title: 'Indian Diet & Human Health',
+    items: [
+      {
+        name: 'Clinical Measurement Ontology',
+        prefix: 'CMO',
+        ontobeeUrl: 'https://ontobee.org/ontology/CMO',
+        owlUrl: 'http://purl.obolibrary.org/obo/cmo.owl',
+        scope: 'Clinical and glycemic biomarkers',
+      },
+      {
+        name: 'Mondo Disease Ontology',
+        prefix: 'MONDO',
+        ontobeeUrl: 'https://ontobee.org/ontology/MONDO',
+        owlUrl: 'http://purl.obolibrary.org/obo/mondo.owl',
+        scope: 'Human diseases and conditions',
+      },
+    ],
   },
   {
-    name: 'Chemical Entities of Biological Interest',
-    prefix: 'CHEBI',
-    standard: 'EMBL-EBI / OBO Foundry',
-    ontobeeUrl: 'https://ontobee.org/ontology/CHEBI',
-    owlUrl: 'http://purl.obolibrary.org/obo/chebi.owl',
-    scope: 'Phosphate ions, organophosphorus compounds, phytate, and biochemical molecules.',
-    examples: 'myo-inositol hexakisphosphate, inorganic phosphate, phosphate, hormone, calcium phosphate'
+    id: 'cross_domain',
+    title: 'Chemistry & Core Relations',
+    items: [
+      {
+        name: 'Chemical Entities of Biological Interest',
+        prefix: 'CHEBI',
+        ontobeeUrl: 'https://ontobee.org/ontology/CHEBI',
+        owlUrl: 'http://purl.obolibrary.org/obo/chebi.owl',
+        scope: 'Vitamins, polyphenols and ions',
+      },
+      {
+        name: 'Relation Ontology & Basic Formal Ontology',
+        prefix: 'RO / BFO',
+        ontobeeUrl: 'https://ontobee.org/ontology/RO',
+        owlUrl: 'http://purl.obolibrary.org/obo/ro.owl',
+        scope: '12 closed extraction relations',
+      },
+    ],
   },
-  {
-    name: 'Environment Ontology',
-    prefix: 'ENVO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/ENVO',
-    owlUrl: 'http://purl.obolibrary.org/obo/envo.owl',
-    scope: 'Soil phosphorus concentration and environmental process classes.',
-    examples: 'concentration of phosphorus molecular entity in soil, erosion, material extraction process'
-  },
-  {
-    name: 'Plant Experimental Conditions Ontology',
-    prefix: 'PECO',
-    standard: 'Gramene / OBO Foundry',
-    ontobeeUrl: 'https://ontobee.org/ontology/PECO',
-    owlUrl: 'http://purl.obolibrary.org/obo/peco.owl',
-    scope: 'Plant experimental treatments, nutrient exposures, phosphate limitation, and microbial inoculation.',
-    examples: 'bacterial plant exposure, phosphorus nutrient exposure, phosphate exposure, limited phosphate exposure, biotic plant exposure'
-  },
-  {
-    name: 'Phenotype and Trait Ontology',
-    prefix: 'PATO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/PATO',
-    owlUrl: 'http://purl.obolibrary.org/obo/pato.owl',
-    scope: 'Qualitative and dimensional attributes such as efficiency, volume change, and accumulation.',
-    examples: 'efficiency, viscosity, damage, decreased efficiency, accumulation'
-  },
-  {
-    name: 'NCBI Organismal Taxonomy',
-    prefix: 'NCBITaxon',
-    standard: 'NCBI Taxonomy / OBO',
-    ontobeeUrl: 'https://ontobee.org/ontology/NCBITaxon',
-    owlUrl: 'http://purl.obolibrary.org/obo/ncbitaxon.owl',
-    scope: 'Taxonomic hierarchy of crop plants and rhizosphere bacteria.',
-    examples: 'Bacteria, Viridiplantae'
-  },
-  {
-    name: 'Food Ontology',
-    prefix: 'FOODON',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/FOODON',
-    owlUrl: 'http://purl.obolibrary.org/obo/foodon.owl',
-    scope: 'Food products, potato tubers, culinary preparation methods, and phosphate food additives.',
-    examples: 'potato, boiling and then draining, food additive, chemical food component, bread'
-  },
-  {
-    name: 'Compositional Dietary Nutrition Ontology',
-    prefix: 'CDNO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/CDNO',
-    owlUrl: 'http://purl.obolibrary.org/obo/cdno.owl',
-    scope: 'Dietary minerals, macro elements, and dietary phosphorus concentrations in foods.',
-    examples: 'dietary phosphorus, macro element, concentration of dietary phosphorus in material entity'
-  },
-  {
-    name: 'Medical Action Ontology',
-    prefix: 'MAXO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/MAXO',
-    owlUrl: 'http://purl.obolibrary.org/obo/maxo.owl',
-    scope: 'Clinical interventions and human nutrition intake actions.',
-    examples: 'nutrition intake'
-  },
-  {
-    name: 'Environmental Conditions, Treatments and Exposures Ontology',
-    prefix: 'ECTO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/ECTO',
-    owlUrl: 'http://purl.obolibrary.org/obo/ecto.owl',
-    scope: 'Human and biological exposures to dietary phosphate, phosphorus, and microbial treatments.',
-    examples: 'exposure to Bacillus subtilis, exposure to phosphate, exposure to phosphorus via ingestion, exposure to inorganic phosphate, exposure to phosphorus'
-  },
-  {
-    name: 'Clinical Measurement Ontology',
-    prefix: 'CMO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/CMO',
-    owlUrl: 'http://purl.obolibrary.org/obo/cmo.owl',
-    scope: 'Neutral quantitative physiological and clinical biomarker measurements.',
-    examples: 'serum phosphate level, blood parathyroid hormone level, plasma ionized calcium level, body height, blood phosphate level'
-  },
-  {
-    name: 'Ontology of Biological Attributes',
-    prefix: 'OBA',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/OBA',
-    owlUrl: 'http://purl.obolibrary.org/obo/oba.owl',
-    scope: 'Biological and physiological trait attributes bridging anatomy and clinical measurements.',
-    examples: 'amount of vitamin D, growth trait, amount of fibroblast growth factor 23, carotid artery intima-media region thickness'
-  },
-  {
-    name: 'Human Phenotype Ontology',
-    prefix: 'HP',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/HP',
-    owlUrl: 'http://purl.obolibrary.org/obo/hp.owl',
-    scope: 'Clinical abnormalities and human phenotypic signs associated with mineral dysregulation.',
-    examples: 'Nephropathy, Intratubular calcium phosphate casts, Hyperphosphatemia, Calcinosis, Nephrocalcinosis'
-  },
-  {
-    name: 'Mondo Disease Ontology',
-    prefix: 'MONDO',
-    standard: 'Monarch / OBO Foundry',
-    ontobeeUrl: 'https://ontobee.org/ontology/MONDO',
-    owlUrl: 'http://purl.obolibrary.org/obo/mondo.owl',
-    scope: 'Human disease classes linking dietary and serum phosphate exposure to clinical pathologies.',
-    examples: 'nephrocalcinosis, chronic kidney disease, cardiovascular disorder, calcinosis'
-  },
-  {
-    name: 'Neuro Behavior Ontology',
-    prefix: 'NBO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/NBO',
-    owlUrl: 'http://purl.obolibrary.org/obo/nbo.owl',
-    scope: 'Behavioral processes and feeding/consumption behaviors imported via OBO Foundry alignment.',
-    examples: 'food consumption'
-  },
-  {
-    name: 'Ontology for Nutritional Studies',
-    prefix: 'ONS',
-    standard: 'OBO Foundry / ENPADASI',
-    ontobeeUrl: 'https://ontobee.org/ontology/ONS',
-    owlUrl: 'http://purl.obolibrary.org/obo/ons.owl',
-    scope: 'Human diets, dietary patterns, and nutritional study interventions imported via FoodOn.',
-    examples: 'diet by nutritional composition'
-  },
-  {
-    name: 'Units of Measurement Ontology',
-    prefix: 'UO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/UO',
-    owlUrl: 'http://purl.obolibrary.org/obo/uo.owl',
-    scope: 'Standardized metric and scientific units indexed alongside measurements.',
-    examples: 'None matched in this run (indexed: unit, length unit, mass unit)'
-  },
-  {
-    name: 'Crop Ontology — Potato',
-    prefix: 'CO_330',
-    standard: 'Crop Ontology Standard',
-    ontobeeUrl: 'https://cropontology.org/rdf/CO_330',
-    owlUrl: 'https://cropontology.org/rdf/CO_330',
-    scope: 'Potato-specific agronomic variables, root lengths, biomass weights, and tuber quality traits.',
-    examples: 'Biomass weight, Root length, Plant productivity, Yield (qualitative), Tuber overall quality'
-  },
-  {
-    name: 'Protein Ontology',
-    prefix: 'PR',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/PR',
-    owlUrl: 'http://purl.obolibrary.org/obo/pr.owl',
-    scope: 'Hormones and regulatory proteins involved in phosphate homeostasis.',
-    examples: 'fibroblast growth factor 23'
-  },
-  {
-    name: 'Relation Ontology & Basic Formal Ontology',
-    prefix: 'RO / BFO',
-    standard: 'OBO Foundry Standard',
-    ontobeeUrl: 'https://ontobee.org/ontology/RO',
-    owlUrl: 'http://purl.obolibrary.org/obo/ro.owl',
-    scope: 'Approved causal, regulatory, compositional, and dietary-input object properties.',
-    examples: 'positively regulates characteristic, negatively regulates characteristic, causes or contributes to condition, has input, has part'
-  }
 ]
+
+const totalEstablished = establishedOntologySections.reduce((sum, section) => sum + section.items.length, 0)
 
 function renderOntobeeNode(steps, index, currentTerm, children, onSelect) {
   if (index >= steps.length - 1) {
@@ -421,45 +369,38 @@ export default function TermBrowser({ selected, onSelect, revision, status: exte
       <section className="ontology-established-overview" style={{ marginBottom: 16 }}>
         <details>
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
-            Established reference ontologies ({establishedOntologies.length})
+            Established reference ontologies ({totalEstablished})
           </summary>
           <div style={{ marginTop: 8 }}>
-            <p className="muted" style={{ margin: '3px 0 8px', fontSize: 13 }}>
-              Classes are indexed from established OBO Foundry reference ontologies, and object properties reflect the approved RO/BFO extraction relations.
-            </p>
             <div className="ontology-table-scroll">
               <table className="established-ontologies-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '20%' }}>Ontology</th>
-                    <th style={{ width: '10%' }}>Namespace</th>
-                    <th style={{ width: '18%' }}>OWL &amp; Ontobee Links</th>
-                    <th style={{ width: '52%' }}>Domain Scope &amp; Verified Examples</th>
+                    <th style={{ width: '32%' }}>Ontology</th>
+                    <th style={{ width: '12%' }}>Prefix</th>
+                    <th style={{ width: '22%' }}>Links</th>
+                    <th style={{ width: '34%' }}>Scope</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {establishedOntologies.map(ont => (
-                    <tr key={ont.prefix}>
-                      <td>
-                        <strong>{ont.name}</strong>
-                        <span className="muted" style={{ display: 'block', fontSize: 11 }}>{ont.standard}</span>
-                      </td>
-                      <td><code>{ont.prefix}</code></td>
-                      <td style={{ fontSize: 12 }}>
-                        <div><Link iri={ont.ontobeeUrl}>Ontobee ({ont.prefix})</Link></div>
-                        <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                          <Link iri={ont.owlUrl}>{ont.owlUrl.split('/').pop()}</Link>
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ fontSize: 12 }}>{ont.scope}</div>
-                        <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                          <em>Examples:</em> {ont.examples}
-                        </div>
-                      </td>
+                {establishedOntologySections.map(section => (
+                  <tbody key={section.id}>
+                    <tr className="ontology-domain-group-row">
+                      <th colSpan={4}>{section.title}</th>
                     </tr>
-                  ))}
-                </tbody>
+                    {section.items.map(ont => (
+                      <tr key={ont.prefix}>
+                        <td><strong>{ont.name}</strong></td>
+                        <td><code>{ont.prefix}</code></td>
+                        <td style={{ fontSize: 12 }}>
+                          <Link iri={ont.ontobeeUrl}>{ont.linkLabel || 'Ontobee'}</Link>
+                          {' · '}
+                          <Link iri={ont.owlUrl}>{ont.owlLabel || ont.owlUrl.split('/').pop()}</Link>
+                        </td>
+                        <td style={{ fontSize: 12.5 }}>{ont.scope}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
               </table>
             </div>
           </div>

@@ -20,7 +20,7 @@ from backend.shared.storage import file_hash, stable_hash, read_jsonl
 from backend.domain.claim_context import local_evidence_context
 from backend.domain.abbreviations import packet_definitions, relevant_definitions, expand_claim_names
 from backend.stages.claim_extraction.anchoring import endpoint_anchor, anchor_diagnostic, ANCHORING_POLICY
-from backend.domain.extraction_review import NON_SIGNIFICANCE, SIGNIFICANCE, closed_relation_source_cue, extraction_warnings
+from backend.domain.extraction_review import NEGATIVE, NON_SIGNIFICANCE, SIGNIFICANCE, closed_relation_source_cue, extraction_warnings
 from backend.stages.claim_extraction.prompt import build_extraction_prompt
 from backend.stages.claim_extraction.targeting import (
     build_extraction_targets, targeted_prompt, check_target_evidence, TARGETING_VERSION, READING_CONTEXT_POLICY,
@@ -36,6 +36,7 @@ from backend.stages.claim_extraction.contract import (
     CLOSED_PREDICATE_SET_VERSION,
     COMPARATIVE_CUE_RE,
     CORE_PATHWAY_HINT_RE,
+    DOMAIN_CLOSED_EXTRACTION_RESPONSE_SCHEMA,
     EXTRACTION_MAX_CLAIMS_PER_PACKET,
     EXTRACTION_CONTRACT_VERSION,
     EXTRACTION_OUTPUT_TOKENS,
@@ -47,6 +48,8 @@ from backend.stages.claim_extraction.contract import (
     NON_EMPIRICAL_RE,
     PURPOSE_ONLY_RE,
     closed_predicate_whitelist_digest,
+    normalize_fcn_claim,
+    strip_bare_quantifier_condition,
     valid_relation_wording,
 )
 from backend.stages.pdf_parsing.packets import (
@@ -82,7 +85,10 @@ def _normalize_closed_predicate_alias(value: Any) -> Any:
         return value
     return _CLOSED_PREDICATE_LOOKUP.get(' '.join(value.split()).casefold(), value)
 _CLOSED_CLAUSE_START_RE = re.compile(
-    r'^(?:to\s+[a-z]+|exposed\s+to|when\s+exposed|increasing\s+the\b|decreasing\s+the\b|efficiently\s+[a-z]+)\b', re.I,
+    r'^(?:to\s+[a-z]+|exposed\s+to|when\s+exposed|'
+    r'(?:increasing|decreasing|reducing|improving|enhancing|raising|lowering)\b|'
+    r'(?:reduction|increase|decrease)\s+in\b|efficiently\s+[a-z]+)\b',
+    re.I,
 )
 _CLOSED_INLINE_UNIT_RE = re.compile(
     r'(?:\b\d+(?:\.\d+)?\s*(?:mg|ug|µg|kg|g|ml|l|mmol|µmol|ppm)\b|[≥≤%])', re.I,
@@ -92,10 +98,57 @@ _CLOSED_BUNDLED_COMP_RE = re.compile(
 )
 
 
-def _closed_endpoint_hygiene_issue(candidate: dict[str, Any]) -> str | None:
+_TAUTOLOGICAL_INTAKE_SUBJECT_RE = re.compile(
+    r'^(?:daily|total|dietary|nutrition|nutrient|average)\s+(?:nutrient\s+)?intake$', re.I,
+)
+_DOMAIN_LOCAL_CODE_ENDPOINT_RE = re.compile(r'^(?:F|T|CM)\d+\b', re.I)
+_RAW_STOICHIOMETRY_FORMULA_RE = re.compile(r'\([A-Za-z0-9]+\)\d')
+_DOMAIN_SLASH_BUNDLE_RE = re.compile(r'\b[a-z]{4,}/[a-z]{4,}\b', re.I)
+_DOMAIN_UMBRELLA_ENDPOINT_RE = re.compile(
+    r'^(?:(?:soil|plant|crop|potato|growth|yield|nutritional|quality|physical|chemical|biological|physicochemical)\s+){1,2}'
+    r'(?:properties|parameters|characteristics|attributes|factors|indices)$|'
+    r'^(?:anti-?nutritional)\s+factors$',
+    re.I,
+)
+_DOMAIN_LEADING_DIR_RE = re.compile(
+    r'^(?:low|high|lower|higher|reduced|increased|elevated)\s+'
+    r'(?!density\s+lipoprotein\b|density\s+lipoprotein-cholesterol\b|fat\b|carbohydrate\b|'
+    r'glycemic\b|sodium\b|fiber\b|fibre\b|protein\b|potassium\b|phosphorus\b|calorie\b|sugar\b|salt\b)',
+    re.I,
+)
+_NON_POTATO_COMPOSITION_LABEL_RE = re.compile(
+    r'^(?:conventional\s+binding\s+agents?|protein\s+supplements?|finished\s+snacks?|baked\s+snacks?|'
+    r'egg\s+white|whole\s+egg|casein\s+powder)$',
+    re.I,
+)
+
+
+def _closed_endpoint_hygiene_issue(candidate: dict[str, Any], *, paper_domain: str | None = None) -> str | None:
     """Reject noisy verb-clause, inline-unit, or comparative-bundle endpoints cleanly at extraction."""
+    if (
+        paper_domain == 'potato_human_health'
+        and candidate.get('predicate_alias') == 'P8'
+        and _TAUTOLOGICAL_INTAKE_SUBJECT_RE.fullmatch(str(candidate.get('subject') or '').strip())
+    ):
+        return 'Food-health domain requires a canonical food subject rather than an abstract intake process with P8.'
+    if (
+        paper_domain == 'potato_composition_processing'
+        and _NON_POTATO_COMPOSITION_LABEL_RE.fullmatch(str(candidate.get('subject') or '').strip())
+    ):
+        return 'Potato composition domain requires a potato-anchored or potato-processing subject rather than a generic or non-potato label.'
     for role in ('subject', 'object'):
         value = str(candidate.get(role) or '').strip()
+        if paper_domain:
+            if _DOMAIN_LOCAL_CODE_ENDPOINT_RE.match(value):
+                return f'{role} endpoint uses a paper-local formulation or treatment code ({value}) instead of a canonical concept.'
+            if _RAW_STOICHIOMETRY_FORMULA_RE.search(value):
+                return f'{role} endpoint uses a raw chemical formula ({value}) instead of a canonical chemical name.'
+            if _DOMAIN_SLASH_BUNDLE_RE.search(value):
+                return f'{role} endpoint bundles distinct terms with "/" ({value}) instead of an atomic concept.'
+            if _DOMAIN_UMBRELLA_ENDPOINT_RE.fullmatch(value):
+                return f'{role} endpoint is a vague umbrella phrase ({value}) rather than a specific ontology concept.'
+            if _DOMAIN_LEADING_DIR_RE.match(value):
+                return f'{role} endpoint starts with a direction modifier ({value}) that belongs in the predicate or condition.'
         words = re.findall(r'[\w-]+', value)
         if len(words) > 9:
             return f'{role} endpoint exceeds 9 words ({len(words)} words): keep endpoints as concise noun phrases.'
@@ -230,6 +283,7 @@ class _DocumentEvidence:
     extraction_mode: str
     contract_version: int = EXTRACTION_CONTRACT_VERSION
     closed_relations: bool = False
+    paper_domain: str | None = None
 
 
 @dataclass
@@ -393,6 +447,14 @@ _PASSIVE_CUE_RE = re.compile(
 _POS_CORR_RE = re.compile(r'\bpositiv(?:e|ely)\b', re.I)
 _NEG_CORR_RE = re.compile(r'\bnegativ(?:e|ely)\b', re.I)
 _CORRELATION_RE = re.compile(r'\bcorrelat(?:e[sd]?|ing|ions?)\b', re.I)
+_DOMAIN_ASSOCIATION_RE = re.compile(
+    r'\b(?:correlat(?:e[sd]?|ing|ions?)|associat(?:e[sd]?|ing|ions?)|link(?:ed|ing|s)?|'
+    r'inverse(?:ly)?\s+relat\w*|positiv(?:e|ely)\s+relat\w*|negativ(?:e|ely)\s+relat\w*|'
+    r'had\s+(?:a\s+)?(?:significantly\s+)?(?:lower|higher|reduced|increased)|'
+    r'(?:lower|higher|reduced|increased)\s+(?:levels?|risk|odds|likelihood|prevalence|incidence|'
+    r'concentrations?|dbp|sbp|blood\s+pressure))\b',
+    re.I,
+)
 _RELATION_DETAIL_RE = re.compile(
     r'\b(?:significant(?:ly)?|strong(?:ly)?|weak(?:ly)?|modest(?:ly)?|moderate(?:ly)?|slight(?:ly)?|'
     r'linear(?:ly)?|direct(?:ly)?|indirect(?:ly)?|partial(?:ly)?|mainly|largely|predominantly|high(?:est)?)\b',
@@ -446,20 +508,30 @@ def _verify_passive_roles(evidence_sentences, trigger, relation_text, subject_me
     return False, True
 
 
-def _closed_relation_detail_loss(alias: str, trigger: str, metric: str) -> tuple[str, list[str]]:
+def _closed_relation_detail_loss(alias: str, trigger: str, metric: str,
+                                 *, paper_domain: str | None = None) -> tuple[str, list[str]]:
     text = trigger
     omitted = []
     if alias == 'P5':
-        for label, pattern in (('positive correlation sign', _POS_CORR_RE), ('negative correlation sign', _NEG_CORR_RE),
-                               ('correlation significance', SIGNIFICANCE)):
-            if bool(pattern.search(trigger)) != bool(pattern.search(metric)):
-                omitted.append(label)
-        text = SIGNIFICANCE.sub('', text)
-        if not _CORRELATION_RE.search(trigger) or NON_SIGNIFICANCE.search(f'{trigger} {metric}'):
-            omitted.append('affirmed correlation not established')
-    if _RELATION_DETAIL_RE.search(text):
+        if paper_domain:
+            text = SIGNIFICANCE.sub('', text)
+            if (
+                not _DOMAIN_ASSOCIATION_RE.search(trigger)
+                or NON_SIGNIFICANCE.search(f'{trigger} {metric}')
+                or NEGATIVE.search(trigger)
+            ):
+                omitted.append('affirmed correlation not established')
+        else:
+            for label, pattern in (('positive correlation sign', _POS_CORR_RE), ('negative correlation sign', _NEG_CORR_RE),
+                                   ('correlation significance', SIGNIFICANCE)):
+                if bool(pattern.search(trigger)) != bool(pattern.search(metric)):
+                    omitted.append(label)
+            text = SIGNIFICANCE.sub('', text)
+            if not _CORRELATION_RE.search(trigger) or NON_SIGNIFICANCE.search(f'{trigger} {metric}'):
+                omitted.append('affirmed correlation not established')
+    if not paper_domain and _RELATION_DETAIL_RE.search(text):
         omitted.append('magnitude, significance, or directness qualification')
-    if (not omitted and alias == 'P3' and re.search(r'\b(?:affect\w*|influenc\w*)\b', text, re.I)
+    if (not paper_domain and not omitted and alias == 'P3' and re.search(r'\b(?:affect\w*|influenc\w*)\b', text, re.I)
             and not re.search(r'\bcausal(?:ly)?\b', trigger, re.I)):
         omitted.append('non-specific causal verb qualification')
     omitted = list(dict.fromkeys(omitted))
@@ -488,13 +560,22 @@ def _proposed_candidate(item: dict[str, Any]) -> dict[str, Any]:
     if item.get('measured_comparison'):
         candidate['measured_comparison'] = dict(item['measured_comparison'])
     raw_qualifiers = item.get('qualifiers')
-    candidate['qualifiers'] = {
+    qualifiers = {
         key: str(value).strip() for key, value in raw_qualifiers.items()
         if key in {'crop_or_species', 'population', 'condition', 'comparator', 'metric'} and isinstance(value, str)
     } if isinstance(raw_qualifiers, dict) else {}
+    if 'condition' in qualifiers:
+        cleaned_cond = strip_bare_quantifier_condition(qualifiers['condition'])
+        if cleaned_cond:
+            qualifiers['condition'] = cleaned_cond
+        else:
+            del qualifiers['condition']
+    candidate['qualifiers'] = qualifiers
     hints = {role: item[role + '_type'] for role in ('subject', 'object') if item.get(role + '_type')}
     if hints:
         candidate['extraction_type_hints'] = hints
+    if normalized_fcn := normalize_fcn_claim(item.get('fcn_claim'), candidate):
+        candidate['fcn_claim'] = normalized_fcn
     return candidate
 
 
@@ -522,7 +603,7 @@ def _record_claim_rejection(reason, packet, candidate, item, rejection_records, 
     rejection_records.append(record)
 
 
-def _bind_claim_evidence(item, candidate, packet, extraction_mode, state):
+def _bind_claim_evidence(item, candidate, packet, extraction_mode, state, *, paper_domain: str | None = None):
     """Resolve literal sentence provenance without deciding scientific correctness."""
     packet_sentences = packet['sentences']
     evidence = evidence_span_from_item(item, packet_sentences)
@@ -626,10 +707,15 @@ def _bind_claim_evidence(item, candidate, packet, extraction_mode, state):
             candidate['passive_role_reversal_verified'] = passive_ok
             if not passive_ok:
                 review_hints.append('review_passive_role_reversal')
+        fcn = candidate.get('fcn_claim') or {}
+        metric_text = candidate['qualifiers'].get('metric', '') or ' '.join(
+            str(fcn.get(k) or '') for k in ('claim_property', 'claim_effect', 'quantitative_value', 'claim_condition') if fcn.get(k)
+        )
         rel_map, detail_loss = _closed_relation_detail_loss(
             candidate['predicate_alias'],
             ' '.join(closed_relation_source_cue(text, trigger) for text in target_texts),
-            candidate['qualifiers'].get('metric', ''),
+            metric_text,
+            paper_domain=paper_domain,
         )
         candidate['proposed_relation_mapping'] = rel_map
         candidate['proposed_relation_detail_loss'] = detail_loss
@@ -792,6 +878,8 @@ def _materialize_candidate(item, candidate, evidence_record, packet, context, re
                          source_target_sentence_ids=packet['target_source_sentence_ids'],
                          source_extraction_reading_context_sentence_numbers=packet['reading_context_sentence_numbers'],
                          source_extraction_reading_context_policy=packet['reading_context_policy'])
+    if context.paper_domain:
+        candidate['paper_domain'] = context.paper_domain
     candidate["schema_error"] = schema_error(candidate)
     candidate['extraction_warnings'] = extraction_warnings(candidate)
     candidate['extraction_review_status'] = 'held' if candidate['extraction_warnings'] else 'not_flagged'
@@ -806,6 +894,9 @@ def _process_packet_claims(extracted_items, packet, context, state, emit,
             state.rejection_records.append({'reason': 'malformed', 'packet_number': packet['packet_number'],
                                             'section_heading': packet['section_heading'], 'proposed_claim': {}})
             continue
+        if (context.closed_relations and context.paper_domain
+                and 'predicate_alias' in item and 'measured_comparison' not in item and 'relation' in item):
+            item = {k: v for k, v in item.items() if k != 'relation'}
         if context.closed_relations and (
             'predicate_alias' not in item or 'relation' in item or 'measured_comparison' in item
         ):
@@ -840,7 +931,7 @@ def _process_packet_claims(extracted_items, packet, context, state, emit,
             if (candidate.get('qualifiers') or {}).get('metric') and _DESCRIPTIVE_SUMMARY_RE.search(candidate['relation']):
                 state.rejection_records[-1]['descriptive_observation'] = True
             continue
-        bound = _bind_claim_evidence(item, candidate, packet, context.extraction_mode, state)
+        bound = _bind_claim_evidence(item, candidate, packet, context.extraction_mode, state, paper_domain=context.paper_domain)
         if bound is None:
             continue
         evidence_record, review_hints = bound
@@ -856,7 +947,7 @@ def _process_packet_claims(extracted_items, packet, context, state, emit,
             elif resolved['proposed_relation_mapping'] != 'exact':
                 reason = 'non_exact_closed_relation'
                 candidate['proposed_relation_detail_loss'] = resolved.get('proposed_relation_detail_loss', [])
-            elif hygiene := _closed_endpoint_hygiene_issue(resolved):
+            elif hygiene := _closed_endpoint_hygiene_issue(resolved, paper_domain=context.paper_domain):
                 reason = 'noisy_endpoint_rejected'
                 candidate['extraction_warnings'] = [
                     *resolved['extraction_warnings'],
@@ -1057,6 +1148,7 @@ def extract_claims(pdf_path: Path, client: OpenCodeClient, max_pages: int,
                    context_packets: list[dict[str, Any]] | None = None,
                    closed_relations: bool = False,
                    reference=None,
+                   paper_domain: str | None = None,
                    ) -> tuple[list[dict[str, Any]], dict[str, int], list[dict[str, Any]]]:
     digest = file_hash(pdf_path)
     document_id = "local-" + stable_hash(f"{pdf_path.stem}|{digest}", 32)
@@ -1071,9 +1163,13 @@ def extract_claims(pdf_path: Path, client: OpenCodeClient, max_pages: int,
     if repair_target is not None:
         extraction_mode = 'whole_packet'
     contract_version = CLOSED_EXTRACTION_CONTRACT_VERSION if closed_relations else EXTRACTION_CONTRACT_VERSION
-    base_schema = CLOSED_EXTRACTION_RESPONSE_SCHEMA if closed_relations else EXTRACTION_RESPONSE_SCHEMA
+    if closed_relations:
+        base_schema = DOMAIN_CLOSED_EXTRACTION_RESPONSE_SCHEMA if paper_domain else CLOSED_EXTRACTION_RESPONSE_SCHEMA
+    else:
+        base_schema = EXTRACTION_RESPONSE_SCHEMA
     system = build_extraction_prompt(claims_per_packet, extraction_mode,
-                                     closed_relations=closed_relations, reference=reference)
+                                     closed_relations=closed_relations, reference=reference,
+                                     paper_domain=paper_domain)
     if scope_instructions:
         system += '\n\n' + scope_instructions
     if repair_target is not None:
@@ -1126,7 +1222,8 @@ def extract_claims(pdf_path: Path, client: OpenCodeClient, max_pages: int,
     planned_records = [_packet_coverage_record(packet, extraction_mode, contract_version) for packet in packets]
     packet_results.extend(planned_records)
     context = _DocumentEvidence(document_id, digest, source_title, source_identifiers, document_scope, bibliography,
-                                extraction_mode, contract_version=contract_version, closed_relations=closed_relations)
+                                extraction_mode, contract_version=contract_version, closed_relations=closed_relations,
+                                paper_domain=paper_domain)
     cached_claims = (_load_cached_packet_claims(resume_cache_dir, extraction_mode,
                                                 contract_version=contract_version,
                                                 response_schema=base_schema,

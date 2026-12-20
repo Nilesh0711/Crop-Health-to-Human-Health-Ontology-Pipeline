@@ -5,6 +5,8 @@ from backend.stages.claim_extraction.contract import (
     CLOSED_PREDICATE_SET_VERSION,
     render_closed_predicate_glossary,
 )
+from backend.domain.paper_domains import normalize_paper_domain
+from backend.stages.claim_extraction.domain_prompts import build_standalone_domain_prompt, domain_prompt_addendum
 
 
 CLOSED_RELATION_ADDENDUM = f'''
@@ -36,12 +38,19 @@ Each claim is subject → one approved object property (predicate_alias) → obj
 
 
 def build_extraction_prompt(claims_per_packet: int, extraction_mode: str = 'whole_packet',
-                            *, closed_relations: bool = False, reference=None) -> str:
+                            *, closed_relations: bool = False, reference=None,
+                            paper_domain: str | None = None) -> str:
     template = EXTRACTION_PROMPT.read_text(encoding='utf-8').strip()
     if not template:
         raise ValueError('The extraction prompt template is empty')
+    normalized_domain = normalize_paper_domain(paper_domain)
     if closed_relations:
-        template = render_closed_predicate_glossary(reference) + '\n' + CLOSED_RELATION_ADDENDUM
+        if normalized_domain:
+            template = render_closed_predicate_glossary(reference) + '\n' + build_standalone_domain_prompt(normalized_domain)
+        else:
+            template = render_closed_predicate_glossary(reference) + '\n' + CLOSED_RELATION_ADDENDUM
+    elif domain_rules := domain_prompt_addendum(normalized_domain):
+        template += '\n\n' + domain_rules
     if extraction_mode == 'target_context':
         template += ('\nTARGET/CONTEXT CONTRACT: Extract only from extraction_target. '
                      'reading_context_only explains referents and conditions. Cite at least one target sentence; supplied reading-context IDs may support antecedents or restrictions, never a separate finding.')

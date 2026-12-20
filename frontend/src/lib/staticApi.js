@@ -654,19 +654,24 @@ export function createStaticHandler(fetchJson) {
           if (!groups.has(key)) groups.set(key, { key, grounded: isGrounded, symmetric, rows: [] })
           groups.get(key).rows.push(r)
         }
-        const filledFcnCount = row => {
-          const fcn = row.original_claim?.fcn_claim
-          if (!fcn || typeof fcn !== 'object') return 0
-          return Object.entries(fcn).filter(([k, v]) => k !== 'domain' && String(v || '').trim()).length
-        }
         const repSortCompare = (a, b) => {
           const eligDiff = (a.assembly_eligible ? 0 : 1) - (b.assembly_eligible ? 0 : 1)
           if (eligDiff !== 0) return eligDiff
           const exactCount = r => ['subject', 'object'].filter(role => r.bindings?.[role]?.mapping === 'exact').length
           const exactDiff = exactCount(b) - exactCount(a)
           if (exactDiff !== 0) return exactDiff
-          const fcnDiff = filledFcnCount(b) - filledFcnCount(a)
-          if (fcnDiff !== 0) return fcnDiff
+          const fcnOf = r => (r.original_claim?.fcn_claim && typeof r.original_claim.fcn_claim === 'object') ? r.original_claim.fcn_claim : {}
+          const normOf = r => String(fcnOf(r).claim_normalized || '').replace(/\s+/g, ' ').trim()
+          const aNorm = normOf(a)
+          const bNorm = normOf(b)
+          const normPresenceDiff = (aNorm ? 0 : 1) - (bNorm ? 0 : 1)
+          if (normPresenceDiff !== 0) return normPresenceDiff
+          const condDiff = (String(fcnOf(a).claim_condition || '').trim() ? 1 : 0) - (String(fcnOf(b).claim_condition || '').trim() ? 1 : 0)
+          if (condDiff !== 0) return condDiff
+          const cultDiff = (String(fcnOf(a).cultivar_or_variety || '').trim() ? 1 : 0) - (String(fcnOf(b).cultivar_or_variety || '').trim() ? 1 : 0)
+          if (cultDiff !== 0) return cultDiff
+          const lenDiff = aNorm.length - bNorm.length
+          if (lenDiff !== 0) return lenDiff
           const docDiff = String(a.document_key || '').localeCompare(String(b.document_key || ''))
           if (docDiff !== 0) return docDiff
           return String(a.candidate_id || '').localeCompare(String(b.candidate_id || ''))

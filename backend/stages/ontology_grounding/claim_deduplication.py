@@ -160,24 +160,24 @@ def _effect_direction(row: dict[str, Any]) -> str:
     return 'neutral'
 
 
-def _filled_fcn_count(row: dict[str, Any]) -> int:
-    orig = row.get('original_claim') or {}
-    fcn = orig.get('fcn_claim')
-    if not isinstance(fcn, dict):
-        return 0
-    return sum(1 for k, v in fcn.items() if k != 'domain' and str(v or '').strip())
-
-
 def _rep_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     bindings = row.get('bindings') or {}
+    orig = row.get('original_claim') or {}
+    fcn = orig.get('fcn_claim') if isinstance(orig.get('fcn_claim'), dict) else {}
     exact_cnt = sum(
         1 for role in ('subject', 'object')
         if (bindings.get(role) or {}).get('mapping') == 'exact'
     )
+    norm_text = ' '.join(str(fcn.get('claim_normalized') or '').split()).strip()
+    cond_text = str(fcn.get('claim_condition') or '').strip()
+    cultivar_text = str(fcn.get('cultivar_or_variety') or '').strip()
     return (
         0 if row.get('assembly_eligible') else 1,
         -exact_cnt,
-        -_filled_fcn_count(row),
+        0 if norm_text else 1,
+        0 if not cond_text else 1,
+        0 if not cultivar_text else 1,
+        len(norm_text),
         str(row.get('document_key') or ''),
         str(row.get('candidate_id') or ''),
     )

@@ -338,11 +338,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
 .claim-readable-heading::first-letter {
   text-transform: uppercase;
 }
-.claim-condition-line {
-  margin: 2px 0 6px;
-  font-size: 13px;
-  color: #3d474f;
-}
 .claim-ontology-triple {
   margin: 2px 0 10px;
   font-size: 14.5px;

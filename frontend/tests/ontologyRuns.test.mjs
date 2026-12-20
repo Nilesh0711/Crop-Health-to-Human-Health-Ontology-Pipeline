@@ -610,7 +610,7 @@ test('mapping review renders grouped canonical claims with multi-paper evidence 
     assert.doesNotMatch(txt, /SKOS|Stage 2/)
     const headingEl = ui.dom.window.document.querySelector('h3.claim-readable-heading')
     assert.equal(headingEl?.textContent, 'potato intake is correlated with type 2 diabetes risk')
-    assert.match(txt, /depending on preparation method/)
+    assert.equal(ui.dom.window.document.querySelector('.claim-condition-line'), null)
     assert.match(txt, /Ontology triple: potato ↔ correlated with ↔ type 2 diabetes mellitus/)
     const potatoLink = [...ui.dom.window.document.querySelectorAll('a.term-link')].find(a => a.textContent === 'potato')
     assert.ok(potatoLink)

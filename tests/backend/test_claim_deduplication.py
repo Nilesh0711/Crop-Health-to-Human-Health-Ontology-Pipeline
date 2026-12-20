@@ -115,9 +115,32 @@ def test_cross_paper_grouping_and_evidence_preservation():
     assert claim['papers'] == ['Paper_A', 'Paper_B']
     assert claim['evidence_stance'] == 'corroborated'
     assert claim['effect_types'] == ['nutrition']
-    assert claim['conditions'] == ['raw', 'boiled']
+    assert claim['conditions'] == ['boiled', 'raw']
     assert claim['cultivars'] == ['Kufri Jyoti']
-    assert claim['quantitative_values'] == ['420 mg/100g', '320 mg/100g']
+    assert claim['quantitative_values'] == ['320 mg/100g', '420 mg/100g']
+    assert len(claim['evidence']) == 2
+
+
+def test_representative_claim_prefers_general_concise_mention():
+    narrow = _row(
+        'Paper_A', 'c1', 'potato', FOODON_POTATO, 'P7', 'has part', RO_HAS_PART,
+        'carbohydrate', CDNO_POTASSIUM,
+        condition='gluten-free', cultivar='Kufri Jyoti', quant='20 g/100g',
+    )
+    narrow['original_claim']['fcn_claim']['claim_normalized'] = (
+        'potato is a key source of nutrient-dense carbohydrate'
+    )
+    general = _row(
+        'Paper_B', 'c2', 'potato', FOODON_POTATO, 'P7', 'has part', RO_HAS_PART,
+        'carbohydrate', CDNO_POTASSIUM,
+        condition='', cultivar='',
+    )
+    general['original_claim']['fcn_claim']['claim_normalized'] = 'potato contains carbohydrate'
+
+    res = build_canonical_claims([narrow, general])
+    assert res['summary']['canonical_claims'] == 1
+    claim = res['claims'][0]
+    assert claim['representative_claim']['fcn_claim']['claim_normalized'] == 'potato contains carbohydrate'
     assert len(claim['evidence']) == 2
 
 

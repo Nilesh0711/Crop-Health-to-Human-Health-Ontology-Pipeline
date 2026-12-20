@@ -575,7 +575,15 @@ test('mapping review renders grouped canonical claims with multi-paper evidence 
       mention_count: 4,
       evidence_stance: 'mixed',
       stance_note: 'Mixed directions reported across studies or conditions',
-      representative_claim: { subject: 'potato', relation: 'correlated with', object: 'type 2 diabetes' },
+      representative_claim: {
+        subject: 'potato',
+        relation: 'correlated with',
+        object: 'type 2 diabetes',
+        fcn_claim: {
+          claim_normalized: 'potato intake is correlated with type 2 diabetes risk',
+          claim_condition: 'depending on preparation method',
+        },
+      },
       bindings: {
         subject: { iri: 'http://purl.obolibrary.org/obo/FOODON_03315354', label: 'potato', mapping: 'exact', denotation: 'concept', skos_pref_label: 'potato' },
         relation: { iri: 'http://purl.obolibrary.org/obo/RO_0002610', label: 'correlated with', mapping: 'exact', fixed_from_extraction: true },
@@ -600,6 +608,10 @@ test('mapping review renders grouped canonical claims with multi-paper evidence 
     assert.match(txt, /Paper evidence \(2 mentions · 3 papers\)/)
     assert.match(txt, /Details/)
     assert.doesNotMatch(txt, /SKOS|Stage 2/)
+    const headingEl = ui.dom.window.document.querySelector('h3.claim-readable-heading')
+    assert.equal(headingEl?.textContent, 'potato intake is correlated with type 2 diabetes risk')
+    assert.match(txt, /depending on preparation method/)
+    assert.match(txt, /Ontology triple: potato ↔ correlated with ↔ type 2 diabetes mellitus/)
     const potatoLink = [...ui.dom.window.document.querySelectorAll('a.term-link')].find(a => a.textContent === 'potato')
     assert.ok(potatoLink)
     assert.equal(potatoLink.getAttribute('target'), '_blank')

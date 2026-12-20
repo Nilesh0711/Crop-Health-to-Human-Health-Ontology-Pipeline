@@ -335,6 +335,19 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
   border: 1px solid #e3e7ea;
   border-radius: 3px;
 }
+.claim-readable-heading::first-letter {
+  text-transform: uppercase;
+}
+.claim-condition-line {
+  margin: 2px 0 6px;
+  font-size: 13px;
+  color: #3d474f;
+}
+.claim-ontology-triple {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #5c6670;
+}
 .claim-normalized-line {
   margin: 4px 0 8px;
   font-size: 13px;

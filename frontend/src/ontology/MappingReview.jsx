@@ -152,7 +152,10 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
         const fcnFields = fcnEntries(c.fcn_claim, item.paper_domain_label || rawDomain)
         const filledCount = countFilledFcn(fcnFields)
         const normalizedText = String(c.fcn_claim?.claim_normalized || '').trim()
-        const headingText = `${c.subject || ''} ${c.relation || ''} ${c.object || ''}`.trim().toLowerCase()
+        const conditionText = String(c.fcn_claim?.claim_condition || '').trim()
+        const tripleNode = observation
+          ? `${c.subject} · ${c.relation} ${c.object}`
+          : <>{c.subject} {arrow} {c.relation} {arrow} {c.object}</>
         const warnings = c.extraction_warnings || []
         const qualifiers = Object.entries({
           ...(c.qualifiers || {}),
@@ -160,12 +163,9 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
           ...(c.object_context ? { object_context: c.object_context } : {}),
         })
         return <article className="ontology-assertion" key={key}>
-          <h3>{observation
-            ? `${c.subject} · ${c.relation} ${c.object}`
-            : <>{c.subject} {arrow} {c.relation} {arrow} {c.object}</>}</h3>
-          {normalizedText && normalizedText.toLowerCase() !== headingText && (
-            <p className="claim-normalized-line">Normalized: {normalizedText}</p>
-          )}
+          <h3 className="claim-readable-heading">{normalizedText || tripleNode}</h3>
+          {conditionText && <p className="claim-condition-line">{conditionText}</p>}
+          {normalizedText && <p className="claim-ontology-triple">Ontology triple: {tripleNode}</p>}
           {warnings.length > 0 && <div className="ontology-warning" role="note">
             <strong>Extraction review: {c.extraction_review_status || 'held'}</strong>
             <ul>{warnings.map((w, i) => <li key={i}>{w.message || w.code}</li>)}</ul>
@@ -216,22 +216,22 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
       const roles = observation || predicate.fixed_from_extraction === true ? ['subject', 'object'] : ['subject', 'relation', 'object']
       const fcn = rep.fcn_claim
       const normalizedText = String(fcn?.claim_normalized || '').trim()
-      const headingText = `${claim.subject_label || ''} ${claim.relation_label || ''} ${claim.object_label || ''}`.trim().toLowerCase()
+      const conditionText = String(fcn?.claim_condition || '').trim()
+      const tripleNode = observation
+        ? `${claim.subject_label} · ${claim.relation_label} ${claim.object_label}`
+        : <>{claim.subject_label} {arrow} {claim.relation_label} {arrow} {claim.object_label}</>
       const evidenceList = claim.evidence || []
       const showMixed = claim.evidence_stance === 'mixed' || claim.evidence_stance === 'opposing_exists'
       return <article className="ontology-assertion" key={claim.canonical_id}>
-        <h3>{observation
-          ? `${claim.subject_label} · ${claim.relation_label} ${claim.object_label}`
-          : <>{claim.subject_label} {arrow} {claim.relation_label} {arrow} {claim.object_label}</>}</h3>
+        <h3 className="claim-readable-heading">{normalizedText || tripleNode}</h3>
+        {conditionText && <p className="claim-condition-line">{conditionText}</p>}
+        {normalizedText && <p className="claim-ontology-triple">Ontology triple: {tripleNode}</p>}
         {showMixed && (
           <div className="claim-meta-strip">
             <span className="meta-pill meta-pill-warn">
               {claim.stance_note || (claim.evidence_stance === 'mixed' ? 'Mixed directions reported across studies' : 'Opposing direction reported')}
             </span>
           </div>
-        )}
-        {normalizedText && normalizedText.toLowerCase() !== headingText && (
-          <p className="claim-normalized-line">Normalized: {normalizedText}</p>
         )}
         <div className="ontology-table-scroll"><table><thead><tr><th>Role</th><th>Source expression</th><th>Ontology mapping</th><th>Decision</th></tr></thead>
           <tbody>{roles.map(role => {
@@ -336,14 +336,14 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
       const fcnFields = fcnEntries(fcn, rawDomain)
       const filledCount = countFilledFcn(fcnFields)
       const normalizedText = String(fcn?.claim_normalized || '').trim()
-      const headingText = `${row.original_claim.subject || ''} ${row.original_claim.relation || ''} ${row.original_claim.object || ''}`.trim().toLowerCase()
+      const conditionText = String(fcn?.claim_condition || '').trim()
+      const tripleNode = observation
+        ? `${row.original_claim.subject} · ${row.original_claim.relation} ${row.original_claim.object}`
+        : <>{row.original_claim.subject} {arrow} {row.original_claim.relation} {arrow} {row.original_claim.object}</>
       return <article className="ontology-assertion" key={key}>
-        <h3>{observation
-          ? `${row.original_claim.subject} · ${row.original_claim.relation} ${row.original_claim.object}`
-          : <>{row.original_claim.subject} {arrow} {row.original_claim.relation} {arrow} {row.original_claim.object}</>}</h3>
-        {normalizedText && normalizedText.toLowerCase() !== headingText && (
-          <p className="claim-normalized-line">Normalized: {normalizedText}</p>
-        )}
+        <h3 className="claim-readable-heading">{normalizedText || tripleNode}</h3>
+        {conditionText && <p className="claim-condition-line">{conditionText}</p>}
+        {normalizedText && <p className="claim-ontology-triple">Ontology triple: {tripleNode}</p>}
         {row.comparison_assessment && <p><strong>Measured comparison</strong> · {row.comparison_assessment.direction?.replaceAll('_', ' ')}
           {' · '}{row.comparison_assessment.statistical_significance?.replaceAll('_', ' ')}
           {' · '}{row.comparison_assessment.complete ? 'Complete observation' : 'Requires review'}</p>}

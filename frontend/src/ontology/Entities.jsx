@@ -131,7 +131,6 @@ export default function Entities({ revision, onTerm }) {
                             rel="noreferrer"
                             className="term-link"
                             style={{ color: '#000000', fontWeight: 600, textDecoration: 'underline' }}
-                            onClick={() => onTerm?.(entity.iri)}
                           >
                             {entity.concept_label || entity.label}
                           </a>

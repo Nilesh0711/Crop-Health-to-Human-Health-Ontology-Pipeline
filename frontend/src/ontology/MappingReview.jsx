@@ -246,7 +246,6 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
                     rel="noreferrer"
                     className="term-link"
                     style={{ color: '#000000', fontWeight: 600, textDecoration: 'underline' }}
-                    onClick={() => onTerm?.(b.iri)}
                   >
                     {b.label}
                   </a>
@@ -364,7 +363,6 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
                     rel="noreferrer"
                     className="term-link"
                     style={{ color: '#000000', fontWeight: 600, textDecoration: 'underline' }}
-                    onClick={() => onTerm?.(b.iri)}
                   >
                     {b.label}
                   </a>

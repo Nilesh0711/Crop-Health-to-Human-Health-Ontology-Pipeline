@@ -354,8 +354,12 @@ test('entity registry exposes partial mappings and displays unique entity occurr
     assert.match(ui.text(), /exact/)
     assert.doesNotMatch(ui.text(), /Unique entities extracted from source papers/)
     assert.ok(paths.every(p => p.startsWith('/api/ontology/entities?')))
+    const link = [...ui.dom.window.document.querySelectorAll('a.term-link')].find(a => a.textContent === 'Trait Q')
+    assert.ok(link)
+    assert.equal(link.getAttribute('target'), '_blank')
+    assert.match(link.getAttribute('href') || '', /\?view=browse&term=urn%3Atest%3Atrait-q/)
     await ui.click('Trait Q')
-    assert.equal(selected, 'urn:test:trait-q')
+    assert.equal(selected, undefined)
     assert.equal(ui.dom.window.document.querySelector('canvas'), null)
   } finally { await ui.close() }
 })
@@ -584,9 +588,10 @@ test('mapping review renders grouped canonical claims with multi-paper evidence 
     }],
     assertions: [],
   }
+  const clickedTerms = []
   const ui = await setup(async path => { urls.push(path); return response(groupedPayload) }, '/src/ontology/MappingReview.jsx')
   try {
-    await ui.render(React.createElement(ui.Runs, { revision: 0, onRefresh() {}, pdfs: [], onTerm() {} }))
+    await ui.render(React.createElement(ui.Runs, { revision: 0, onRefresh() {}, pdfs: [], onTerm: iri => clickedTerms.push(iri) }))
     const txt = ui.text()
     assert.ok(urls.some(u => u.includes('grouped=true')))
     assert.match(txt, /1 unique claims · 4 total claims · 2 unique entities · 8 total entities/)
@@ -595,6 +600,12 @@ test('mapping review renders grouped canonical claims with multi-paper evidence 
     assert.match(txt, /Paper evidence \(2 mentions · 3 papers\)/)
     assert.match(txt, /Details/)
     assert.doesNotMatch(txt, /SKOS|Stage 2/)
+    const potatoLink = [...ui.dom.window.document.querySelectorAll('a.term-link')].find(a => a.textContent === 'potato')
+    assert.ok(potatoLink)
+    assert.equal(potatoLink.getAttribute('target'), '_blank')
+    assert.match(potatoLink.getAttribute('href') || '', /\?view=browse&term=.*FOODON_03315354/)
+    await ui.click('potato')
+    assert.deepEqual(clickedTerms, [])
   } finally { await ui.close() }
 })
 

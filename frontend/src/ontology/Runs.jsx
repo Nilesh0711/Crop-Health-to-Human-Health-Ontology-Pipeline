@@ -67,7 +67,7 @@ function PaperRun({ paper, health, onRefresh, blocked, onBusyChange, options, se
       },
       onMissing: () => {
         setJobMissing(true)
-        setMonitorError('The live job is unavailable. Saved logs and claims are still available. Resume saved run or start a new run when no pipeline is active.')
+        setMonitorError('Live job lost. Saved logs and claims are still here — resume or start a new run.')
         setLogRevision(n => n + 1)
         refresh.current()
       },
@@ -104,7 +104,7 @@ function PaperRun({ paper, health, onRefresh, blocked, onBusyChange, options, se
     compatibleVersions.includes(paper.summary.extraction_contract_version)
   const activeDomain = paper.summary?.paper_domain || paper.document_scope?.paper_domain
   return <div className="ontology-run-detail">
-    <div className="ontology-section-heading"><h3>{paper.title || paper.name}</h3><span className="ontology-run-status">status: {statusText(currentJob?.status || paper.status)}{activeDomain ? ` · domain: ${domainLabels[activeDomain] || activeDomain}` : ''}{extractedCount > 0 ? ` · ${extractedCount} extracted claims (view in Mapping review)` : ''}</span></div>
+    <div className="ontology-section-heading"><h3>{paper.title || paper.name}</h3><span className="ontology-run-status">status: {statusText(currentJob?.status || paper.status)}{activeDomain ? ` · domain: ${domainLabels[activeDomain] || activeDomain}` : ''}{extractedCount > 0 ? ` · ${extractedCount} extracted claims (view in All claims)` : ''}</span></div>
     {(() => {
       const pdfUrl = getPdfUrl(paper)
       return pdfUrl ? <p><a href={pdfUrl} target="_blank" rel="noreferrer">Open source PDF</a></p> : null
@@ -118,13 +118,13 @@ function PaperRun({ paper, health, onRefresh, blocked, onBusyChange, options, se
       <button disabled={blocked || active} onClick={() => run('resume')}>Resume saved run</button>
       {active && jobId && <button disabled={currentJob?.status === 'stopping'} onClick={stop}>Stop pipeline</button>}
     </div>}
-    {canExecute && !health?.model_ready && <p className="ontology-warning">One or more active models are unavailable. Browsing and saved activity remain available.</p>}
-    {canExecute && blocked && !active && <p className="muted">Another operation is active. You can continue browsing papers and their logs.</p>}
+    {canExecute && !health?.model_ready && <p className="ontology-warning">Model unavailable. You can still browse saved results.</p>}
+    {canExecute && blocked && !active && <p className="muted">Another run is in progress.</p>}
     {actionError && <p className="ontology-error" role="alert">{actionError}</p>}
     {monitorError && <p className="ontology-warning" role="alert">{monitorError}</p>}
     {currentJob?.error && <p className="ontology-error" role="alert">{currentJob.error}</p>}
     {canExecute && groundingAvailable && manualGrounding?.ready === false &&
-      <p className="ontology-warning">The configured entity grounding model is unavailable.</p>}
+      <p className="ontology-warning">Grounding model is unavailable.</p>}
     <ActivityLog logs={logs} loading={savedLogs.loading && !currentJob} error={savedLogs.error} active={active} />
     {canExecute && <details><summary>Extraction and model settings</summary>
       <div className="ontology-settings"><label>Paper domain<select value={options.paper_domain || 'auto'} onChange={e => setOptions({ ...options, paper_domain: e.target.value })}><option value="auto">Auto-detect</option><option value="indian_soil_agronomy">Indian Soil &amp; Crop Agronomy</option><option value="potato_composition_processing">Indian Food Composition &amp; Processing</option><option value="potato_human_health">Indian Diet &amp; Human Health</option></select></label>
@@ -137,8 +137,8 @@ function PaperRun({ paper, health, onRefresh, blocked, onBusyChange, options, se
       {[['extraction', 'Claim extraction'], ...(groundingAvailable ? [['pathway_assembly', 'Ontology grounding (manual)']] : [])].map(([key, name]) => <div key={key} className="ontology-model-setting"><span>{name}: <code>{(key === 'pathway_assembly' ? manualGrounding?.model : null) || health?.pipeline?.task_models?.[key] || 'Unavailable'}</code></span>
         <label className="inline-check"><input type="checkbox" role="switch" checked={options.thinking[key]} onChange={e => setOptions({ ...options, thinking: { ...options.thinking, [key]: e.target.checked } })} />Thinking</label></div>)}
       <p className="muted">{groundingAvailable
-        ? 'Thinking defaults to On for extraction and grounding. Run full runs both stages in one click; Run pipeline stops after extraction.'
-        : 'Thinking defaults to On for bounded extraction. Run pipeline stops after extraction.'}</p>
+        ? 'Run full extracts and grounds in one go; Run pipeline stops after extraction.'
+        : 'Run pipeline stops after extraction.'}</p>
       <p className="muted">Parallel extraction requests: {health?.pipeline?.extraction_concurrency ?? 2}.</p>
     </details>}
   </div>
@@ -303,7 +303,7 @@ export default function Runs({ pdfs, health, onRefresh, loading = false, error =
       {!loading && !pdfs.length && <p className="muted">No papers found. Add a source PDF to begin.</p>}</aside>
       {paper ? <PaperRun key={paper.id} paper={paper} health={health} onRefresh={onRefresh} blocked={blocked} onBusyChange={setBusy}
         options={options} setOptions={setOptions} />
-        : <div className="ontology-run-detail"><p className="muted">Select a paper to view its run controls and activity logs.</p></div>}
+        : <div className="ontology-run-detail"><p className="muted">Select a paper on the left.</p></div>}
     </div>
   </section>
 }

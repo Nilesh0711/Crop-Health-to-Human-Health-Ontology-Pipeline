@@ -104,8 +104,8 @@ export default function EntityCardDetails({ prefLabel, altLabels, hiddenLabels, 
                 <thead>
                   <tr>
                     <th style={{ width: '22%' }}>Field</th>
-                    <th style={{ width: '39%' }}>Generated (knowledge)</th>
-                    <th style={{ width: '39%' }}>Extracted (from paper)</th>
+                    <th style={{ width: '39%' }}>Background knowledge</th>
+                    <th style={{ width: '39%' }}>From papers</th>
                   </tr>
                 </thead>
                 <tbody>

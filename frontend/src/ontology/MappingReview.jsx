@@ -5,9 +5,9 @@ import DefinitionContext from './DefinitionContext.jsx'
 import EntityCardDetails from './EntityCardDetails.jsx'
 
 const domainLabels = {
-  indian_soil_agronomy: 'Indian Soil & Potato Agronomy',
-  potato_composition_processing: 'Potato Composition & Processing',
-  potato_human_health: 'Potato Nutrition & Human Health',
+  indian_soil_agronomy: 'Indian Soil & Crop Agronomy',
+  potato_composition_processing: 'Indian Food Composition & Processing',
+  potato_human_health: 'Indian Diet & Human Health',
 }
 
 function fcnEntries(fcn, domain) {
@@ -63,13 +63,13 @@ function ExtractionReview({ row, pdf, disabled, canReview, onRefresh }) {
   return <details className="ontology-warning">
     <summary>Extraction review: {row.extraction_review_status || 'held'}</summary>
     <ul>{warnings.map((w, i) => <li key={i}>{w.message}{w.source_text && <blockquote>{w.source_text}</blockquote>}</li>)}</ul>
-    <p>Entity mappings remain available. A hold prevents automatic sharing and downstream eligibility.</p>
+    <p>Held claims stay visible here, but are excluded from merging until reviewed.</p>
     {canReview && <><label>Review note<textarea value={note} onChange={e => setNote(e.target.value)} maxLength={2000} /></label>
     <div className="ontology-toolbar">
       <button disabled={disabled || !pdf || busy || note.trim().length < 3} onClick={() => decide('accepted')}>Accept extraction</button>
       <button disabled={disabled || !pdf || busy || note.trim().length < 3} onClick={() => decide('rejected')}>Reject extraction</button>
     </div></>}
-    <p className="muted">Acceptance confirms the extraction only; it does not approve mappings or scientific truth.</p>
+    <p className="muted">Confirms extraction only; does not approve mappings or truth.</p>
     {error && <p role="alert">{error}</p>}
   </details>
 }
@@ -77,8 +77,8 @@ function ExtractionReview({ row, pdf, disabled, canReview, onRefresh }) {
 function MappingConsistency({ row }) {
   if (!row.mapping_consistency_warnings?.length) return null
   return <details className="ontology-warning">
-    <summary>Grounding consistency: needs mapping review</summary>
-    <p>Conflicting mappings prevent sharing and downstream eligibility. Review the affected mappings below; accepting extraction does not resolve this conflict.</p>
+    <summary>Mapping conflict</summary>
+    <p>This term was mapped differently elsewhere in the same paper.</p>
     {row.mapping_consistency_warnings.map((warning, index) => <div key={index}>
       <strong>{warning.role}</strong>: {warning.message}
       <ul>{(warning.decisions || []).map(decision => <li key={decision.candidate_id}>
@@ -118,8 +118,8 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
     <div className="ontology-toolbar"><input aria-label="Search assertions" placeholder="Search claims" value={query} onChange={e => setQuery(e.target.value)} />
       <select aria-label="Source document" value={document} onChange={e => setDocument(e.target.value)}><option value="">All documents</option>{completedPdfs.map(p => <option key={p.id} value={p.title}>{p.title}</option>)}</select>
       <select aria-label="Claim view" value={viewMode} onChange={e => { setViewMode(e.target.value); setOffset(0) }}>
-        <option value="grouped">Unique claims (deduplicated)</option>
-        <option value="individual">All paper mentions</option>
+        <option value="grouped">Unique claims</option>
+        <option value="individual">All mentions</option>
       </select>
     </div>
     <Notice {...data} />
@@ -129,17 +129,17 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
         {canonicalSummary.canonical_claims} unique claims · {canonicalSummary.total_assertions} total claims · {canonicalSummary.unique_entities ?? 0} unique entities · {canonicalSummary.total_entities ?? (canonicalSummary.total_assertions * 2)} total entities
       </p>
     )}
-    {data.data?.stale && <p className="ontology-warning">Saved claims or ontology reference changed. Reground saved claims in Runs to refresh.</p>}
+    {data.data?.stale && <p className="ontology-warning">Out of date — reground claims in Runs to refresh.</p>}
     {!!data.data?.unprocessed_documents?.length && !totalExtracted && !query && !document && (
-      <details><summary>Saved documents awaiting ontology grounding ({data.data.unprocessed_documents.length})</summary>
+      <details><summary>Papers not grounded yet ({data.data.unprocessed_documents.length})</summary>
         <ul>{data.data.unprocessed_documents.map(d => <li key={d}>{d}</li>)}</ul>
-        <p>Use Ground saved claims in Runs.</p>
+        <p>Run Ground saved claims in Runs.</p>
       </details>
     )}
     {extractedClaims.length > 0 && <div style={{ marginBottom: 20 }}>
       <div className="ontology-section-heading" style={{ marginBottom: 8 }}>
-        <h3>Extracted claims awaiting ontology grounding ({totalExtracted})</h3>
-        <span className="muted">Click Ground saved claims in Runs to map entities to ontology terms.</span>
+        <h3>Ungrounded claims ({totalExtracted})</h3>
+        <span className="muted">Run Ground saved claims in Runs to map these.</span>
       </div>
       {extractedClaims.map(item => {
         const c = item.claim || {}
@@ -225,7 +225,7 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
         {showMixed && (
           <div className="claim-meta-strip">
             <span className="meta-pill meta-pill-warn">
-              {claim.stance_note || (claim.evidence_stance === 'mixed' ? 'Mixed directions reported across studies' : 'Opposing direction reported')}
+              {claim.stance_note || (claim.evidence_stance === 'mixed' ? 'Mixed findings across papers' : 'Opposing finding reported')}
             </span>
           </div>
         )}
@@ -423,7 +423,7 @@ export default function MappingReview({ revision, onRefresh, pdfs, onTerm, canRe
         </div>
       </article>
     })}
-    {data.data && !totalGrounded && !totalExtracted && <p>No matching grounded assertions or extracted claims. Run extraction or ground saved claims from Runs.</p>}
+    {data.data && !totalGrounded && !totalExtracted && <p>No matching claims.</p>}
     {data.data && <Pagination {...data.data} onChange={setOffset} />}
   </section>
 }

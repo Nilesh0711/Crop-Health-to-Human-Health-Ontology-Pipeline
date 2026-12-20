@@ -30,7 +30,7 @@ export default function OntologyApp() {
     window.history.replaceState(null, '', url)
   }, [selected, view])
   return <div className="ontology-app">
-    <header><div><h1>Reasoning with Food Knowledge Graphs</h1><p>Indian soil, potato composition &amp; processing, and human health</p></div></header>
+    <header><div><h1>Reasoning with Food Knowledge Graphs</h1><p>Indian soil &amp; crops, food processing, and human health</p></div></header>
     <nav aria-label="Application views">{views.map(([key, title]) =>
       <button key={key} className={view === key ? 'active' : ''} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{title}</button>)}</nav>
     <Notice error={status.error} />

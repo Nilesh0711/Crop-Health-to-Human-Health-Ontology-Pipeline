@@ -32,10 +32,10 @@ export default function Entities({ revision, onTerm }) {
           value={status}
           onChange={e => { setStatus(e.target.value); setOffset(0) }}
         >
-          <option value="classified">All classified — exact or broader ({count('classified')})</option>
-          <option value="grounded">Exact concept matches ({count('grounded')})</option>
-          <option value="classification">Broader classifications ({count('classification')})</option>
-          <option value="review">Related / narrower — review ({count('review')})</option>
+          <option value="classified">Classified (exact or broader) ({count('classified')})</option>
+          <option value="grounded">Exact matches ({count('grounded')})</option>
+          <option value="classification">Broader matches ({count('classification')})</option>
+          <option value="review">Needs review ({count('review')})</option>
           <option value="vocabulary_gap">Unresolved ({count('vocabulary_gap')})</option>
           <option value="all">All entities ({count('all')})</option>
         </select>
@@ -43,16 +43,16 @@ export default function Entities({ revision, onTerm }) {
 
       {regStats && (
         <p className="muted" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
-          Entity registry: {regStats.exact_entities ?? 0} exact entities ·{' '}
-          {regStats.broader_phrases ?? 0} broader phrases ·{' '}
-          {regStats.entity_cards ?? 0} entity profiles
+          {regStats.exact_entities ?? 0} exact ·{' '}
+          {regStats.broader_phrases ?? 0} broader ·{' '}
+          {regStats.entity_cards ?? 0} profiles
         </p>
       )}
 
       <Notice {...data} />
       {data.data?.stale && (
         <p className="ontology-warning">
-          Saved mappings use an older scope or reference. Ground saved claims to refresh them.
+          Mappings are out of date. Reground claims in Runs to update.
         </p>
       )}
 
@@ -147,7 +147,7 @@ export default function Entities({ revision, onTerm }) {
                         <small className="muted">· {entity.mapping}</small>
                       </>
                     ) : (
-                      <span className="muted">No defensible term yet</span>
+                      <span className="muted">Unmapped</span>
                     )}
                   </td>
                   <td>

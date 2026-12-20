@@ -172,30 +172,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
   color: #111827;
 }
 
-/* Tree Navigation extras */
-.tree-selected-badge {
-  font-size: 10px;
-  color: #66717a;
-  margin-left: 6px;
-}
-.tree-toolbar-actions {
-  display: flex;
-  gap: 6px;
-  margin: 6px 0 10px;
-}
-.tree-action-btn {
-  font-size: 11px;
-  padding: 2px 7px;
-  background: white;
-  border: 1px solid #cbd5e1;
-  border-radius: 3px;
-  color: #475569;
-}
-.tree-action-btn:hover {
-  background: #f1f5f9;
-  color: #0f172a;
-}
-
 /* Established Ontologies Top Section */
 .ontology-view-container {
   margin-top: 4px;
@@ -205,13 +181,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
   padding: 0 0 14px;
   background: transparent;
   border-bottom: 1px solid #d8dde1;
-}
-.established-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
 }
 .established-ontologies-table {
   width: 100%;
@@ -248,47 +217,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
 
 .claim-qualifiers { margin: 12px 0; font-size: 12px; }
 .claim-qualifiers > div { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 10px; margin: 5px 0; }
-
-.merge-workspace { margin-top: 14px; }
-.merge-legend { display: flex; flex-wrap: wrap; gap: 22px; font-size: 13px; margin: 6px 0 12px; }
-.merge-gap p { margin: 8px 0; font-size: 13px; }
-.merge-chain { border-top: 1px solid #d8dde1; padding-top: 6px; margin-top: 18px; }
-.merge-chain h4 { margin: 8px 0; font-size: 14px; font-weight: 600; }
-.merge-graph-scroll { overflow-x: auto; background: #fff; }
-.merge-graph-scroll svg { display: block; }
-.merge-details { margin: 14px 0 6px; font-size: 13px; }
-.merge-details ol, .merge-details ul { padding-left: 20px; }
-.merge-hop-list { list-style: none; padding-left: 0; margin: 10px 0 0; }
-.merge-hop { padding: 16px 0; border-top: 1px solid #e3e7ea; }
-.merge-hop:first-child { padding-top: 6px; border-top: 0; }
-.merge-hop-meta { font-size: 12px; color: #66717a; margin-bottom: 6px; letter-spacing: 0.01em; }
-.merge-hop-claim { font-size: 14px; line-height: 1.55; color: #1f2428; margin-bottom: 10px; }
-.merge-hop-arrow { color: #66717a; padding: 0 3px; }
-.merge-qualifiers-dl { margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
-.merge-qualifier-row { display: grid; grid-template-columns: 115px minmax(0, 1fr); gap: 6px 16px; align-items: baseline; font-size: 13px; line-height: 1.5; }
-.merge-qualifier-row dt { color: #525d66; font-weight: 600; }
-.merge-qualifier-row dd { margin: 0; color: #24282d; }
-.merge-source-details { margin: 10px 0 0; }
-.merge-source-details > summary { font-size: 12.5px; color: #4b555d; }
-.merge-quote { margin: 8px 0 2px; padding: 10px 14px; font-size: 13px; line-height: 1.6; }
-.merge-context-shift { margin-top: 14px; padding: 12px 14px; border-left: 2px solid #8fbcd4; background: #f8fbfd; font-size: 13px; color: #24282d; }
-.merge-context-shift-title { font-weight: 600; margin-bottom: 10px; color: #2e4352; }
-.merge-diff-table { display: flex; flex-direction: column; gap: 8px; }
-.merge-diff-header, .merge-diff-row { display: grid; grid-template-columns: 105px minmax(0, 1fr) 24px minmax(0, 1fr); gap: 8px 14px; align-items: start; line-height: 1.5; }
-.merge-diff-header { font-size: 12px; font-weight: 600; color: #525d66; border-bottom: 1px solid #dce6ec; padding-bottom: 5px; }
-.merge-diff-field { font-weight: 600; color: #525d66; }
-.merge-diff-sep { text-align: center; color: #456b86; }
-.merge-hub-list { list-style: none; padding-left: 0; margin: 10px 0 0; }
-.merge-hub-item { padding: 12px 0; border-top: 1px solid #e3e7ea; }
-.merge-hub-item:first-child { border-top: 0; }
-.merge-hub-incoming { margin: 8px 0 0; padding-left: 18px; }
-.merge-hub-incoming > li { margin: 10px 0; }
-@media (max-width: 760px) {
-  .merge-qualifier-row { grid-template-columns: 1fr; gap: 2px; }
-  .merge-diff-header { display: none; }
-  .merge-diff-row { grid-template-columns: 1fr; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid #e6edf2; }
-  .merge-diff-sep { text-align: left; }
-}
 
 /* Progressive-disclosure claim & SKOS Entity Card styles */
 .claim-meta-strip {
@@ -344,25 +272,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
   font-weight: 500;
   color: #243746;
 }
-.claim-normalized-line {
-  margin: 4px 0 8px;
-  font-size: 13px;
-  color: #4b555d;
-}
-.claim-context-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  margin: 4px 0 10px;
-  font-size: 12px;
-  color: #3b444b;
-}
-.context-chip {
-  background: #f8f9fa;
-  border: 1px solid #e3e7ea;
-  border-radius: 3px;
-  padding: 2px 7px;
-}
 .claim-disclosure-group {
   margin-top: 10px;
   border-top: 1px solid #e3e7ea;
@@ -374,12 +283,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f8f9; paddi
 .compact-disclosure > summary {
   font-weight: 600;
   font-size: 12.5px;
-}
-.entity-alias-preview {
-  display: block;
-  font-size: 12px;
-  color: #5b656e;
-  margin-top: 2px;
 }
 .entity-skos-details {
   margin: 6px 0 0;

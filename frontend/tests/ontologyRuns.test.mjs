@@ -186,7 +186,7 @@ test('mapping review renders 11-field FCN grammar and human-readable domain on e
     document_key: 'Study B',
     candidate_id: 'c-ext',
     paper_domain: 'indian_soil_agronomy',
-    paper_domain_label: 'Indian Soil & Potato Agronomy',
+    paper_domain_label: 'Indian Soil & Crop Agronomy',
     claim: {
       subject: 'liquid PSB formulation',
       relation: 'positively regulates characteristic',
@@ -213,9 +213,9 @@ test('mapping review renders 11-field FCN grammar and human-readable domain on e
       pdfs: [{ id: 'p1', title: 'Study A', status: 'completed' }, { id: 'p2', title: 'Study B', status: 'completed' }],
     }))
     const text = ui.text()
-    assert.match(text, /Extracted claims awaiting ontology grounding \(1\)/)
-    assert.match(text, /Potato Nutrition & Human Health/)
-    assert.match(text, /Indian Soil & Potato Agronomy/)
+    assert.match(text, /Ungrounded claims \(1\)/)
+    assert.match(text, /Indian Diet & Human Health/)
+    assert.match(text, /Indian Soil & Crop Agronomy/)
     assert.match(text, /potato contributes to daily phosphorus intake/)
     assert.match(text, /FCN claim grammar \(\d+\/11 filled\)/)
     assert.match(text, /cultivar_or_variety/)
@@ -277,7 +277,7 @@ test('extraction holds show evidence and hide mutation controls in read-only mod
     await ui.render(React.createElement(ui.Runs, { ...props, canReview: true }))
     const accept = [...ui.dom.window.document.querySelectorAll('button')].find(b => b.textContent === 'Accept extraction')
     assert.ok(accept && accept.disabled, 'A note is required before acceptance')
-    assert.match(ui.text(), /does not approve mappings or scientific truth/)
+    assert.match(ui.text(), /does not approve mappings or truth/)
     assert.doesNotMatch(ui.text(), /Edit ontology alignment|Save mapping review/)
   } finally { await ui.close() }
 })
@@ -292,7 +292,7 @@ test('mapping-only conflicts show mapping details without extraction approval co
   const ui = await setup(async () => response({ assertions: [row], total: 1, offset: 0, limit: 15 }), '/src/ontology/MappingReview.jsx')
   try {
     await ui.render(React.createElement(ui.Runs, { revision: 0, canReview: true, pdfs: [], onRefresh() {} }))
-    assert.match(ui.text(), /Grounding consistency: needs mapping review/)
+    assert.match(ui.text(), /Mapping conflict/)
     assert.match(ui.text(), /broader.*concept/)
     assert.doesNotMatch(ui.text(), /Extraction review:|Accept extraction|Reject extraction/)
   } finally { await ui.close() }
@@ -375,10 +375,10 @@ test('entity filter shows all category totals and keeps the selected total while
     await ui.render(React.createElement(ui.Runs, { revision: 0, onTerm() {} }))
     const select = ui.dom.window.document.querySelector('select[aria-label="Entity mapping status"]')
     assert.deepEqual([...select.options].map(o => o.textContent), [
-      'All classified — exact or broader (57)',
-      'Exact concept matches (7)', 'Broader classifications (50)', 'Related / narrower — review (17)', 'Unresolved (580)', 'All entities (654)',
+      'Classified (exact or broader) (57)',
+      'Exact matches (7)', 'Broader matches (50)', 'Needs review (17)', 'Unresolved (580)', 'All entities (654)',
     ])
-    assert.equal(select.selectedOptions[0].textContent, 'All classified — exact or broader (57)')
+    assert.equal(select.selectedOptions[0].textContent, 'Classified (exact or broader) (57)')
     await act(async () => {
       select.value = 'vocabulary_gap'
       select.dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }))
@@ -488,7 +488,7 @@ test('missing live job retains saved activity and leaves recovery controls acces
     : response([{ message: 'Saved checkpoint activity' }]))
   try {
     await ui.render(React.createElement(ui.Runs, { pdfs: [papers[0]], health, onRefresh() {} }))
-    assert.match(ui.text(), /The live job is unavailable/)
+    assert.match(ui.text(), /Live job lost/)
     assert.match(ui.text(), /Saved checkpoint activity/)
     assert.match(ui.text(), /Resume saved run/)
   } finally { await ui.close() }

@@ -232,7 +232,7 @@ function TermDetails({ iri, onSelect, revision }) {
     return (
       <article className="ontology-introduction">
         <h2>Reference Ontologies</h2>
-        <p>Select a class or relation on the left, or search by name or ID, to view its definition and hierarchy.</p>
+        <p>Pick a term on the left or search by name or ID.</p>
       </article>
     )
   }
@@ -241,8 +241,8 @@ function TermDetails({ iri, onSelect, revision }) {
   const t = term.data
   const extractionProperty = extractionProperties.get(t.iri)
   const termUse = t.kind === 'object_property'
-    ? extractionProperty ? `${extractionProperty.alias} · Approved for extraction` : 'Reference property'
-    : t.selectable ? 'Selectable established ontology term' : 'Supporting ancestor term'
+    ? extractionProperty ? `${extractionProperty.alias} · Extraction relation` : 'Reference property'
+    : t.selectable ? 'Ontology class' : 'Parent class'
   const ontoPrefix = t.id && t.id.includes(':') && t.iri?.startsWith('http://purl.obolibrary.org/obo/')
     ? t.id.split(':')[0]
     : null
@@ -268,12 +268,12 @@ function TermDetails({ iri, onSelect, revision }) {
 
       <dl className="term-fields">
         <dt>Definition</dt>
-        <dd>{t.definition || 'No textual definition supplied in this reference fragment.'}</dd>
+        <dd>{t.definition || 'No definition available.'}</dd>
             {!!t.obo_unique_labels?.length && <><dt>Upstream unique labels</dt><dd>{t.obo_unique_labels.join('; ')}</dd></>}
             {!!t.inverse_of?.length && <><dt>Inverse of</dt><dd>{t.inverse_of.map(i => <button key={i} type="button" className="term-link" onClick={() => onSelect(i)}>{label(i)}</button>)}</dd></>}
         {!!t.usage_notes?.length && <><dt>Upstream usage notes</dt><dd>{t.usage_notes.map(note => <p key={note}>{note}</p>)}</dd></>}
         {!!t.comments?.length && <><dt>Upstream comments</dt><dd>{t.comments.map(comment => <p key={comment}>{comment}</p>)}</dd></>}
-        {t.direct_use_allowed === false && <><dt>Application use</dt><dd>Broader classification only; direct assertion is not permitted by upstream usage guidance.</dd></>}
+        {t.direct_use_allowed === false && <><dt>Application use</dt><dd>Broader parent class only.</dd></>}
         {!!t.exact_synonyms?.length && (
           <>
             <dt>Exact synonyms</dt>
@@ -301,12 +301,12 @@ function TermDetails({ iri, onSelect, revision }) {
                   {label(i)}
                 </button>
               ))}
-              {!t.domain.length && 'Not declared in this fragment'}
+              {!t.domain.length && 'Not specified'}
             </dd>
             <dt>Range / datatype</dt>
             <dd>
               {t.range.map(i => <span key={i}>{label(i)} </span>)}
-              {!t.range.length && 'Not declared in this fragment'}
+              {!t.range.length && 'Not specified'}
             </dd>
           </>
         )}
@@ -315,13 +315,11 @@ function TermDetails({ iri, onSelect, revision }) {
       <section style={{ marginTop: 24, borderTop: '1px solid #d8dde1', paddingTop: 14 }}>
         <h3>Reference and identifiers</h3>
         <p className="break-word">{t.iri}</p>
-        <p className="muted" style={{ fontSize: 13 }}>
-          {t.origin === 'established_ontology'
-            ? 'Imported from an established OBO Foundry ontology.'
-            : t.origin === 'project_schema'
-            ? 'Application bookkeeping metadata; not a scientific grounding class or relation.'
-            : 'Locally imported reference module. Consult its recorded source and selection rationale.'}
-        </p>
+        {t.origin !== 'established_ontology' && (
+          <p className="muted" style={{ fontSize: 13 }}>
+            {t.origin === 'project_schema' ? 'Internal metadata.' : 'Local reference module.'}
+          </p>
+        )}
         <ul>
           {(t.sources || []).map(source => (
             <li key={source}><Link iri={source} /></li>
@@ -369,7 +367,7 @@ export default function TermBrowser({ selected, onSelect, revision, status: exte
       <section className="ontology-established-overview" style={{ marginBottom: 16 }}>
         <details>
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
-            Established reference ontologies ({totalEstablished})
+            Reference ontologies ({totalEstablished})
           </summary>
           <div style={{ marginTop: 8 }}>
             <div className="ontology-table-scroll">
@@ -455,8 +453,8 @@ export default function TermBrowser({ selected, onSelect, revision, status: exte
             ))}
           </ul>
 
-          {isObjectPropTab && !matchingExtractionProperties.length && <p className="muted">No matching extraction relations.</p>}
-          {!isObjectPropTab && data.data && !data.data.total && <p className="muted">No matching terms in this reference.</p>}
+          {isObjectPropTab && !matchingExtractionProperties.length && <p className="muted">No matching relations.</p>}
+          {!isObjectPropTab && data.data && !data.data.total && <p className="muted">No matching terms.</p>}
           {!isObjectPropTab && data.data && <Pagination {...data.data} onChange={setOffset} />}
         </aside>
 

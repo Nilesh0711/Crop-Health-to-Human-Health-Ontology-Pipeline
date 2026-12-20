@@ -654,14 +654,32 @@ export function createStaticHandler(fetchJson) {
           if (!groups.has(key)) groups.set(key, { key, grounded: isGrounded, symmetric, rows: [] })
           groups.get(key).rows.push(r)
         }
+        const filledFcnCount = row => {
+          const fcn = row.original_claim?.fcn_claim
+          if (!fcn || typeof fcn !== 'object') return 0
+          return Object.entries(fcn).filter(([k, v]) => k !== 'domain' && String(v || '').trim()).length
+        }
+        const repSortCompare = (a, b) => {
+          const eligDiff = (a.assembly_eligible ? 0 : 1) - (b.assembly_eligible ? 0 : 1)
+          if (eligDiff !== 0) return eligDiff
+          const exactCount = r => ['subject', 'object'].filter(role => r.bindings?.[role]?.mapping === 'exact').length
+          const exactDiff = exactCount(b) - exactCount(a)
+          if (exactDiff !== 0) return exactDiff
+          const fcnDiff = filledFcnCount(b) - filledFcnCount(a)
+          if (fcnDiff !== 0) return fcnDiff
+          const docDiff = String(a.document_key || '').localeCompare(String(b.document_key || ''))
+          if (docDiff !== 0) return docDiff
+          return String(a.candidate_id || '').localeCompare(String(b.candidate_id || ''))
+        }
         const canonicalClaims = [...groups.values()].map(g => {
-          const rep = g.rows[0]
+          const orderedRows = [...g.rows].sort(repSortCompare)
+          const rep = orderedRows[0]
           const repOrig = rep.original_claim || {}
           const sb = rep.bindings?.subject || {}
           const rb = rep.bindings?.relation || {}
           const ob = rep.bindings?.object || {}
-          const papers = [...new Set(g.rows.map(x => x.document_key).filter(Boolean))].sort()
-          const evidence = g.rows.map(x => {
+          const papers = [...new Set(orderedRows.map(x => x.document_key).filter(Boolean))].sort()
+          const evidence = orderedRows.map(x => {
             const o = x.original_claim || {}
             const xb = x.bindings || {}
             return {

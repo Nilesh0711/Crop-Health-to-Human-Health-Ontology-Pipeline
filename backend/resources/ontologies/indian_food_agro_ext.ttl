@@ -457,3 +457,53 @@ isch:ISCH_0000071 a owl:Class ;
     obo:IAO_0000115 "A plant-centered dietary pattern prevalent in India typically emphasizing cereals, pulses, vegetables, dairy, and spices while excluding meat and fish."@en ;
     oboInOwl:hasRelatedSynonym "lacto-vegetarian Indian diet"@en ;
     rdfs:subClassOf obo:ONS_1000020 .
+
+isch:ISCH_0000072 a owl:Class ;
+    rdfs:label "insulin resistance"@en ;
+    obo:IAO_0000115 "Impaired physiological response of target tissues to insulin, reducing glucose uptake and contributing to hyperglycemia and type 2 diabetes."@en ;
+    oboInOwl:hasExactSynonym "impaired insulin sensitivity"@en ;
+    rdfs:subClassOf obo:MONDO_0005066, obo:BFO_0000016 .
+
+isch:ISCH_0000073 a owl:Class ;
+    rdfs:label "insulin sensitivity"@en ;
+    obo:IAO_0000115 "Responsiveness of peripheral tissues to insulin-mediated glucose uptake and metabolic regulation."@en ;
+    rdfs:subClassOf obo:CMO_0000046, obo:BFO_0000019 .
+
+isch:ISCH_0000074 a owl:Class ;
+    rdfs:label "millet consumption"@en ;
+    obo:IAO_0000115 "Dietary ingestion of millet grains or millet-based foods as part of human nutrition or a clinical dietary intervention."@en ;
+    oboInOwl:hasExactSynonym "millet intake"@en ;
+    rdfs:subClassOf obo:BFO_0000015 .
+
+isch:ISCH_0000075 a owl:Class ;
+    rdfs:label "potato consumption"@en ;
+    obo:IAO_0000115 "Dietary ingestion of potatoes or potato-based dishes as part of human nutrition or a clinical dietary intervention."@en ;
+    oboInOwl:hasExactSynonym "potato intake"@en ;
+    rdfs:subClassOf obo:BFO_0000015 .
+
+isch:ISCH_0000076 a owl:Class ;
+    rdfs:label "pulse consumption"@en ;
+    obo:IAO_0000115 "Dietary ingestion of pulses, lentils, chickpeas, or dal dishes as part of human nutrition or a clinical dietary intervention."@en ;
+    oboInOwl:hasExactSynonym "legume consumption"@en ;
+    oboInOwl:hasExactSynonym "lentil consumption"@en ;
+    oboInOwl:hasExactSynonym "dal consumption"@en ;
+    rdfs:subClassOf obo:BFO_0000015 .
+
+isch:ISCH_0000077 a owl:Class ;
+    rdfs:label "soil sodicity"@en ;
+    obo:IAO_0000115 "Elevated proportion of exchangeable sodium ions in soil, adversely affecting soil structure, infiltration, and crop growth."@en ;
+    oboInOwl:hasExactSynonym "exchangeable sodium percentage"@en ;
+    oboInOwl:hasRelatedSynonym "soil alkalinity"@en ;
+    rdfs:subClassOf obo:ENVO_09200008, obo:BFO_0000019 .
+
+isch:ISCH_0000078 a owl:Class ;
+    rdfs:label "aryl sulphatase activity"@en ;
+    obo:IAO_0000115 "Enzymatic hydrolysis of organic sulfate esters in soil or biological matrices, serving as a key indicator of soil sulfur cycling and microbial activity."@en ;
+    oboInOwl:hasExactSynonym "arylsulfatase activity"@en ;
+    rdfs:subClassOf obo:TO_0000599, obo:BFO_0000019 .
+
+isch:ISCH_0000079 a owl:Class ;
+    rdfs:label "dietary nutrient density"@en ;
+    obo:IAO_0000115 "Concentration of essential micronutrients and beneficial dietary components per unit energy or weight of a food."@en ;
+    oboInOwl:hasExactSynonym "nutrient density"@en ;
+    rdfs:subClassOf obo:BFO_0000019 .

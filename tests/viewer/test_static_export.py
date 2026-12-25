@@ -121,10 +121,12 @@ def test_static_export_prunes_bloat_and_preserves_contract(static_workspace):
 
     assertions = json.loads((output / 'ontology-assertions.json').read_text(encoding='utf-8'))
     assert assertions['stale'] is False
+    assert isinstance(assertions.get('entity_details'), dict)
     row = assertions['assertions'][0]
     assert 'source_context_packet' not in row['original_claim']
     assert 'source_local_context' not in row['original_claim']
     assert 'candidate_iris' not in row['bindings']['subject']
+    assert 'verified_ancestor_iris' not in row['bindings']['subject']
     assert row['original_claim']['source_evidence_span'] == 'A root is part of a root system.'
 
     claims = json.loads((output / 'pdfs' / pdf_id / 'claims.json').read_text(encoding='utf-8'))

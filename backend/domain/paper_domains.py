@@ -66,8 +66,9 @@ PAPER_DOMAINS: dict[str, dict[str, Any]] = {
         'id': 'indian_soil_agronomy',
         'label': 'Indian Soil & Crop Agronomy',
         'description': (
-            'Indian soil properties, Indo-Gangetic/regional conditions, biochar/manure/NPK/PSB/PGPR treatments, '
-            'and cultivar-specific uptake, growth, and yield in curated Indian staple crops (potato, rice, millets, wheat, pulses, mustard).'
+            'Soil properties, organic/mineral fertilizers, biochar, manure, tillage, crop residues, microbial inoculants (PSB/PGPR), '
+            'agronomic biofortification, and crop growth, nutrient uptake, grain/tuber/seed composition, and yield across staple crops '
+            '(potato, rice, wheat, pearl/finger/kodo/foxtail/barnyard/little millet, sorghum, chickpea, lentil, mung bean, black gram, pigeon pea, soybean, Indian mustard, turmeric, fenugreek).'
         ),
         'allowed_sources': CORE_ACTIVE_ONTOLOGY_SOURCES,
         'excluded_sources': DROPPED_ONTOLOGY_SOURCES,
@@ -76,8 +77,9 @@ PAPER_DOMAINS: dict[str, dict[str, Any]] = {
         'id': 'potato_composition_processing',
         'label': 'Food Composition & Processing',
         'description': (
-            'Nutritional and bioactive composition, cooking, soaking, germination, and fermentation across '
-            'curated Indian staples (potato, rice, millets, wheat, pulses/dal), core spices (turmeric, fenugreek, pepper), and traditional dishes.'
+            'Nutritional, bioactive, and antinutrient composition and cooking/processing (boiling, parboiling, soaking, germination, '
+            'milling, roasting, fermentation, cooling) across staple foods (potato, rice, wheat, millets, sorghum, pulses/dal/lentil/chickpea/mung/black gram/pigeon pea), '
+            'spices (turmeric, fenugreek, black pepper, ginger, garlic), and traditional dishes (idli, dosa, dahi, curd, buttermilk, chapati, roti, khichdi, pakhoi, chyawanprash).'
         ),
         'allowed_sources': CORE_ACTIVE_ONTOLOGY_SOURCES,
         'excluded_sources': DROPPED_ONTOLOGY_SOURCES,
@@ -86,8 +88,8 @@ PAPER_DOMAINS: dict[str, dict[str, Any]] = {
         'id': 'potato_human_health',
         'label': 'Indian Diet & Human Health',
         'description': (
-            'Food-anchored human health outcomes, clinical/dietary intake studies, traditional Indian diets, fermented foods, '
-            'spices, and glycemic/cardiometabolic/renal/anemia effects tied to curated Indian staple foods.'
+            'Food-anchored human health outcomes, clinical/dietary intake studies, traditional diets, fermented foods, '
+            'spices, and glycemic/cardiometabolic/renal/anemia/gut effects tied to staple foods (potato, rice, wheat/chapati, millets, sorghum, pulses/dal, turmeric/curcumin, fenugreek, black pepper/piperine, dahi/idli/dosa).'
         ),
         'allowed_sources': CORE_ACTIVE_ONTOLOGY_SOURCES,
         'excluded_sources': DROPPED_ONTOLOGY_SOURCES,
@@ -229,45 +231,68 @@ def domain_metadata(domain_id: str | None) -> dict[str, Any] | None:
 _GROUNDING_SCOPE_PROFILES: dict[str, dict[str, str]] = {
     'indian_soil_agronomy': {
         'id': 'indian_soil_agronomy',
-        'crop': 'Indian staple food crops (potato, rice, millets, wheat, pulses, mustard)',
+        'crop': (
+            'Staple food crops relevant to Indian agriculture (potato, rice, wheat, pearl/finger/kodo/foxtail/barnyard/little millet, '
+            'sorghum, chickpea, lentil, mung bean, black gram, pigeon pea, soybean, Indian mustard, turmeric, fenugreek)'
+        ),
         'research_question': (
-            'How do Indian soil conditions, organic manures, biochar, tillage, crop residues, fertilizers, and microbial inoculants (PSB/PGPR) '
-            'affect soil fertility, crop growth, nutrient uptake, grain/tuber composition, and yield?'
+            'How do soil conditions, organic manures, biochar, tillage, crop residues, mineral/foliar fertilizers (NPK, Zn, Fe, S), '
+            'agronomic biofortification, and microbial inoculants (PSB/PGPR/Rhizobium) affect soil fertility, crop growth, '
+            'nutrient uptake, grain/tuber/seed nutrient or antinutrient composition, and yield?'
         ),
         'scope_description': (
-            'In scope: Indian soil chemistry/fertility (available phosphorus, nitrogen, potassium, soil organic carbon, pH, '
-            'enzymes, soil health, rhizosphere microbes), agronomic practices (biochar, farmyard manure, tillage, crop residue, '
-            'biofertilizers/PSB/PGPR/NPK), and crop growth, nutrient uptake, composition, and yield for curated Indian staples '
-            '(potato, rice, pearl/kodo/finger millet, wheat, pulses/lentil/chickpea/soybean, Indian mustard).'
+            'In scope (regardless of study country or geographic region): soil chemistry/fertility (available phosphorus, nitrogen, '
+            'potassium, zinc, iron, sulphur, soil organic carbon, pH, enzymes, soil health, rhizosphere microbes), agronomic and '
+            'biofortification practices (biochar, farmyard manure, compost, tillage, crop residue, irrigation, NPK/Zn/Fe/foliar '
+            'fertilization, biofertilizers/PSB/PGPR/Rhizobium/endophytes), and crop growth, nutrient uptake, grain/tuber/seed '
+            'nutrient or antinutrient composition (iron, zinc, protein, starch, vitamin C, phytic acid, curcumin), and yield for '
+            'any in-scope crop (potato, rice, wheat, pearl/finger/kodo/foxtail/barnyard/little millet, sorghum, chickpea, lentil, '
+            'mung bean, black gram, pigeon pea, soybean, Indian mustard, turmeric, fenugreek). Do NOT mark a valid agronomic or '
+            'biofortification claim out_of_scope merely because the field, greenhouse, or pot study was conducted outside India.'
         ),
     },
     'potato_composition_processing': {
         'id': 'potato_composition_processing',
-        'crop': 'Indian staple foods (potato, rice, millets, pulses), traditional dishes & spices',
+        'crop': (
+            'Staple foods (potato, rice, wheat, millets, sorghum, pulses/lentil/chickpea/mung/black gram/pigeon pea), '
+            'culinary spices (turmeric, fenugreek, black pepper, ginger, garlic), and traditional dishes/fermented foods'
+        ),
         'research_question': (
-            'What nutrients, bioactives, and antinutrients are present in Indian staple foods and traditional dishes, and how do '
-            'cooking, soaking, boiling, leaching, germination, and fermentation alter composition and mineral bioaccessibility?'
+            'What nutrients, bioactives, and antinutrients are present in staple foods, spices, and traditional dishes, and how do '
+            'cooking, soaking, boiling, parboiling, leaching, milling, roasting, germination, cooling, and fermentation alter '
+            'composition, digestibility, glycemic index, and mineral bioaccessibility?'
         ),
         'scope_description': (
-            'In scope: nutritional/bioactive composition and antinutrients (iron, zinc, phosphorus, potassium, phytate, '
-            'resistant starch, anthocyanins, curcumin, phenolics, vitamin C, fiber) in curated Indian staples (potato, rice, '
-            'millets, wheat, pulses/dal/lentil/chickpea), core spices (turmeric, fenugreek, black pepper), and traditional dishes '
-            '(idli, dosa, pakhoi, chyawanprash), and how processing/cooking alters retention or bioaccessibility.'
+            'In scope (regardless of study country or geographic region): nutritional/bioactive composition and antinutrients '
+            '(iron, zinc, calcium, phosphorus, potassium, phytate/phytic acid, tannins, protein, starch, resistant starch, '
+            'glycemic index, anthocyanins, curcumin, phenolics, polyphenols, vitamin C, dietary fiber) in in-scope staples '
+            '(potato, rice, wheat, chapati/roti/bread, pearl/finger/kodo/foxtail/barnyard/little millet, sorghum, pulses/dal/'
+            'lentil/chickpea/mung bean/black gram/pigeon pea), spices (turmeric, fenugreek, black pepper, ginger, garlic), and '
+            'fermented/traditional foods (idli, dosa, dahi, curd, buttermilk, sourdough, khichdi, pakhoi, chyawanprash), and how '
+            'cooking or processing alters retention, digestibility, or bioaccessibility. Do NOT reject valid food-composition or '
+            'processing claims merely because the study was conducted outside India.'
         ),
     },
     'potato_human_health': {
         'id': 'potato_human_health',
-        'crop': 'Indian staple foods (potato, rice, millets, pulses), traditional dishes, fermented foods & dietary habits',
+        'crop': (
+            'Staple foods (potato, rice, wheat/chapati, millets, sorghum, pulses/dal/lentil/chickpea/mung/black gram/pigeon pea), '
+            'fermented foods (dahi, curd, idli, dosa, buttermilk), spices (turmeric/curcumin, fenugreek, black pepper/piperine, ginger, garlic), and Indian/plant-rich diets'
+        ),
         'research_question': (
-            'How do Indian staple foods, traditional fermented dishes, culinary spices, and dietary patterns affect human dietary intake, '
-            'physiological biomarkers, and human health outcomes?'
+            'How do staple foods, traditional fermented dishes, culinary spices, and dietary patterns affect human dietary intake, '
+            'physiological biomarkers, gut microbiota, and human health outcomes?'
         ),
         'scope_description': (
-            'In scope: food-anchored nutrient composition and intake contributions (vitamin C, potassium, dietary fiber, '
-            'iron, phosphorus, resistant starch, curcumin, polyphenols) and human health outcomes (diabetes, glycemic/insulin '
-            'response, anemia/hemoglobin, blood pressure/hypertension, cardiovascular risk, obesity, chronic kidney disease, '
-            'gut health, inflammation) tied to potato, rice, millets, pulses/dal, turmeric/curcumin, fenugreek, traditional '
-            'Indian fermented foods, or Indian vegetarian/traditional diets.'
+            'In scope (regardless of study country or cohort nationality): food-anchored nutrient composition and intake '
+            'contributions (vitamin C, potassium, dietary fiber, iron, zinc, phosphorus, resistant starch, curcumin, piperine, '
+            'polyphenols) and human health or biomarker outcomes (type 2 diabetes, glycemic/insulin response, HbA1c, insulin '
+            'resistance/sensitivity, anemia/hemoglobin, blood pressure/hypertension, lipid profile/cholesterol, cardiovascular or '
+            'cardiometabolic risk, liver/metabolic health, obesity/weight, chronic kidney disease, gut microbiota/digestion, '
+            'inflammation) tied to potato, rice, wheat/chapati/bread, millets, sorghum, pulses/dal/lentil/chickpea/mung bean/'
+            'black gram/pigeon pea, turmeric/curcumin, fenugreek, black pepper/piperine, ginger, garlic, fermented foods '
+            '(dahi/curd/idli/dosa/buttermilk/fermented cereals or legumes), or Indian/vegetarian dietary patterns. Do NOT mark '
+            'valid clinical or nutritional claims out_of_scope merely because the human cohort or trial was outside India.'
         ),
     },
 }

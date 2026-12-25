@@ -126,9 +126,10 @@ export function assertionEligible(row) {
     && ['subject', 'object'].every(role => ['exact', 'broader'].includes(bindings[role]?.mapping) && bindings[role]?.iri))
 }
 
-const INVENTORY_SIGNATURE = 'scoped-index-hybrid-rrf-v10:dbdcc7c40b1ea31e0b5042c7a490f85456c3f65ebb885192c89dd40e4bc434e9:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139'
+const INVENTORY_SIGNATURE = 'scoped-index-hybrid-rrf-v10:693e4e16a6f6d9f1b81f085930ae3c34427862bd56412420dda55895ef75cb91:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139'
 const COMPATIBLE_INVENTORY_SIGNATURES = new Set([
   INVENTORY_SIGNATURE,
+  'scoped-index-hybrid-rrf-v10:dbdcc7c40b1ea31e0b5042c7a490f85456c3f65ebb885192c89dd40e4bc434e9:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139',
   'scoped-index-hybrid-rrf-v10:9151023c6dd47db321da028f9ce8b2d9b1b71c75514dab84ba66e8f59829612d:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139',
   'scoped-index-hybrid-rrf-v10:ef09c613b18a829fcf63cb1798ed86a1739396acb4cb7a41a73221f3a03a4951:a7cec87b7018aaf710d20045a99b0a8f1b9f729453ca1c207827d6fd84ed0139',
 ])
@@ -258,9 +259,26 @@ export function createStaticHandler(fetchJson) {
     let idx = assertionsIndexCache.get(assertionsData)
     if (idx && idx.catalogData === catalogData) return idx
     const { terms } = getCatalogIndex(catalogData)
-    const rows = (assertionsData.assertions || []).map(row => ({ ...row,
-      classification_complete: classificationComplete(row, terms),
-      extraction_review_status: extractionReviewStatus(row), assembly_eligible: assertionEligible(row) }))
+    const detailsTable = assertionsData.entity_details && typeof assertionsData.entity_details === 'object'
+      ? assertionsData.entity_details
+      : null
+    const hydrateBindings = bindings => {
+      if (!detailsTable || !bindings || typeof bindings !== 'object') return bindings
+      const next = { ...bindings }
+      for (const role of ['subject', 'object']) {
+        const b = next[role]
+        if (b && typeof b === 'object' && b.detail_ref && detailsTable[b.detail_ref]) {
+          next[role] = { ...detailsTable[b.detail_ref], ...b }
+        }
+      }
+      return next
+    }
+    const rows = (assertionsData.assertions || []).map(rawRow => {
+      const row = detailsTable ? { ...rawRow, bindings: hydrateBindings(rawRow.bindings) } : rawRow
+      return { ...row,
+        classification_complete: classificationComplete(row, terms),
+        extraction_review_status: extractionReviewStatus(row), assembly_eligible: assertionEligible(row) }
+    })
     const byKey = new Map()
     const searchText = new WeakMap()
     for (const row of rows) {

@@ -174,6 +174,42 @@ def _catalog_export(ref: Any, assertions: list[dict[str, Any]], *, inventory: An
     return {'catalog_signature': ref.signature, 'sources': sources_list, 'terms': terms}
 
 
+_DETAIL_KEYS = ('skos_pref_label', 'skos_alt_labels', 'skos_hidden_labels', 'entity_card')
+
+
+def _compact_assertions(assertions: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Deduplicate repeated entity detail cards and drop unused ancestor arrays for static delivery."""
+    entity_details: dict[str, dict[str, Any]] = {}
+    compact_rows: list[dict[str, Any]] = []
+    for row in assertions:
+        raw_bindings = row.get('bindings') or {}
+        new_bindings: dict[str, Any] = {}
+        for role, binding in raw_bindings.items():
+            if not isinstance(binding, dict):
+                new_bindings[role] = binding
+                continue
+            cleaned_binding = {
+                k: v for k, v in binding.items()
+                if k not in _DETAIL_KEYS and k not in {'retrieved_term', 'verified_ancestor_iris'}
+            }
+            rt = binding.get('retrieved_term')
+            if isinstance(rt, dict) and rt.get('iri'):
+                cleaned_binding['retrieved_term'] = {
+                    'iri': rt.get('iri'),
+                    'kind': rt.get('kind'),
+                    'inventory_signature': rt.get('inventory_signature'),
+                }
+            detail = {k: binding[k] for k in _DETAIL_KEYS if binding.get(k)}
+            if detail:
+                key = str(binding.get('registry_key') or binding.get('iri') or f"{role}:{binding.get('label') or ''}")
+                if key not in entity_details:
+                    entity_details[key] = detail
+                cleaned_binding['detail_ref'] = key
+            new_bindings[role] = cleaned_binding
+        compact_rows.append({**row, 'bindings': new_bindings})
+    return compact_rows, entity_details
+
+
 def _slim_assertion(row: dict[str, Any], glossary: dict[str, Any]) -> dict[str, Any]:
     claim = _prune_claim(expand_claim_names(row.get('original_claim') or {}, glossary))
     bindings = {
@@ -398,7 +434,10 @@ def export_static_site(ontology, pdf_dir, output, *, include_pdfs: bool = False,
             write('ontology-status.json', status_payload)
             write('ontology-catalog.json', exported_catalog)
             from backend.ontology.registry import extraction_inventory
-            write('ontology-assertions.json', {'assertions': slim_assertions, 'stale': stale,
+            compact_assertions, entity_details = _compact_assertions(slim_assertions)
+            write('ontology-assertions.json', {'assertions': compact_assertions,
+                                             'entity_details': entity_details,
+                                             'stale': stale,
                                              'extraction_inventory': extraction_inventory(ontology)})
             write('ontology-entities.json', {
                 'entities': exported_entities,

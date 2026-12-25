@@ -164,6 +164,13 @@ function fixtureData() {
     },
     'ontology-assertions.json': {
       stale: false,
+      entity_details: {
+        'ref-root': {
+          skos_pref_label: 'root',
+          skos_alt_labels: ['plant root'],
+          entity_card: { canonical_name: 'root', entity_kind: 'plant_part' },
+        },
+      },
       assertions: [
         {
           candidate_id: 'c1',
@@ -175,7 +182,7 @@ function fixtureData() {
             source_evidence_span: 'A root is part of a root system.',
           },
           bindings: {
-            subject: { iri: rootIri, canonical_iri: rootIri, label: 'root', mapping: 'exact', reason: 'Exact root.' },
+            subject: { iri: rootIri, canonical_iri: rootIri, label: 'root', mapping: 'exact', reason: 'Exact root.', detail_ref: 'ref-root' },
             object: { iri: childIri, canonical_iri: childIri, label: 'root system', mapping: 'exact', reason: 'Exact.' },
             relation: { iri: relUsedIri, canonical_iri: relUsedIri, label: 'part of', mapping: 'exact', reason: 'Exact.' },
           },
@@ -288,7 +295,10 @@ test('static handler serves read-only ontology, claims, entity filters and block
   assert.equal(assertions.total, 1)
   assert.equal(assertions.assertions[0].candidate_id, 'c2')
   const allClaims = await handle('/ontology/assertions')
-  assert.equal(allClaims.assertions.find(row => row.candidate_id === 'c1').assembly_eligible, true)
+  const hydratedC1 = allClaims.assertions.find(row => row.candidate_id === 'c1')
+  assert.equal(hydratedC1.assembly_eligible, true)
+  assert.equal(hydratedC1.bindings.subject.skos_pref_label, 'root')
+  assert.deepEqual(hydratedC1.bindings.subject.entity_card, { canonical_name: 'root', entity_kind: 'plant_part' })
   assert.equal(allClaims.assertions.find(row => row.candidate_id === 'c3').assembly_eligible, false)
   const status = await handle('/ontology/status')
   assert.equal(status.counts.mapped_claims, 1)
